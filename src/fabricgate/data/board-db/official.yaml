@@ -220,7 +220,8 @@ boards:
     display_name: EBAZ4205
     vendor: ebang
     # Source: community hardware schematics and pinout documentation
-    #   https://github.com/xjtuecho/EBAZ4205
+    #   https://github.com/xjtuecho/EBAZ4205 (XC7Z010CLG400)
+    #   https://github.com/litex-hub/litex-boards/blob/master/litex_boards/platforms/ebaz4205.py (xc7z010-clg400-1)
     # No single canonical Vivado Board Store `boardpart` exists (multiple incompatible
     # community board files circulate), so `boardpart` is omitted.
     device: xc7z010clg400-1
@@ -393,6 +394,8 @@ boards:
     display_name: Vicharak Shrike-Lite (SLG47910V + RP2040)
     vendor: vicharak
     # Source: https://github.com/vicharak-in/shrike (https://vicharak-in.github.io/shrike/)
+    #   Renesas SLG47910 datasheet (24-pin STQFN orderable part SLG47910V), linked from docs/README.md:
+    #   https://www.renesas.com/en/document/dst/slg47910-datasheet
     device: SLG47910V
     device_family: slg47910
     pynq_supported: false
