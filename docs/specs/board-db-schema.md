@@ -52,6 +52,16 @@ boards:
 
 `board_id` は正規表現 `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` に準拠する（小文字英数字とハイフンのみ、先頭・末尾はハイフン不可）。
 
+同じ製品名で載っているデバイス(die)が違う型があるボードは、die ごとに `board_id` を分ける(例: `te0802-2cg`)。`device_family` が違えば `generic-{device_family}` のフォールバック先も違うため。
+
+### 3.2 device_family 命名規則
+
+| ベンダー | 決め方 | 例 |
+|---|---|---|
+| AMD / Xilinx | デバイスパートからパッケージと速度グレードを除き、小文字にする | `xczu7ev-ffvc1156-2-e` → `xczu7ev` |
+| Gowin | Apicula(chipdb)のデバイス名を小文字にする(`-C` の有無もそれに従う) | `GW1NR-LV9QN88PC6/I5` → `gw1n-9c`, `GW1NSR-LV4CQN48PC6/I5` → `gw1ns-4` |
+| その他 | ベンダーのデバイス名からパッケージを除き、小文字にする | `ice40up5k-sg48` → `ice40up5k` |
+
 ## 4. 実ボードの例
 
 ```yaml

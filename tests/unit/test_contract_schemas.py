@@ -137,12 +137,12 @@ def test_bundled_official_pynq_boards_resolve_both_ways(
     ("board_id", "vendor", "device", "device_family"),
     [
         ("tangnano9k", "sipeed", "GW1NR-LV9QN88PC6/I5", "gw1n-9c"),
-        ("tangnano4k", "sipeed", "GW1NSR-LV4CQN48PC7/I6", "gw1ns-4"),
+        ("tangnano4k", "sipeed", "GW1NSR-LV4CQN48PC6/I5", "gw1ns-4"),
         ("tangnano20k", "sipeed", "GW2AR-LV18QN88C8/I7", "gw2a-18c"),
         ("tangmega138kpro", "sipeed", "GW5AST-LV138FPG676AC1/I0", "gw5ast-138c"),
         ("shrike-lite", "vicharak", "SLG47910V", "slg47910"),
         ("ebaz4205", "ebang", "xc7z010clg400-1", "xc7z010"),
-        ("te0802", "trenz", "xczu2cg-sbva484-1-e", "xczu2cg"),
+        ("te0802-2cg", "trenz", "xczu2cg-sbva484-1-e", "xczu2cg"),
     ],
 )
 def test_bundled_official_community_and_open_toolchain_boards(

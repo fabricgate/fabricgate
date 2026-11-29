@@ -73,8 +73,8 @@ The bundled Board DB (`src/fabricgate/data/board-db/official.yaml`) currently kn
 | Board | Device | Runtime |
 |---|---|---|
 | `pynq-z1`, `pynq-z2` | xc7z020 | `pynq` |
-| `ebaz4205` | xc7z010 | `pynq`, `linux-fpgamgr` |
-| `te0802` | xczu2cg | `pynq`, `linux-fpgamgr` |
+| `ebaz4205` | xc7z010 | `linux-fpgamgr` |
+| `te0802-2cg` | xczu2cg | `linux-fpgamgr` |
 | `zcu104` | xczu7ev | `pynq`, `linux-fpgamgr` |
 | `zcu106` | xczu7ev | `pynq` |
 | `zcu102` | xczu9eg | `pynq` |

@@ -119,14 +119,17 @@ boards:
         count: 1
         source: vivado-boardstore # audio_i2s
 
-  - board_id: te0802
-    display_name: Trenz Electronic TE0802
+  - board_id: te0802-2cg
+    display_name: Trenz Electronic TE0802 (XCZU2CG)
     vendor: trenz
     # Source: Trenz Electronic TE0802 Test Board documentation
     #   https://wiki.trenz-electronic.de/display/PD/TE0802+Test+Board
-    # Trenz distributes revision-specific Vivado board files (`trenz.biz:te0802_*`) inside
+    # TE0802 ships with different dies: -2AEV2/-2AEU2 carry XCZU2CG, -1BEV2 (and -1AEV2, see
+    # Trenz AVN-20230623) carry XCZU1EG. One board_id per die, so a ZU1EG board never falls
+    # back to generic-xczu2cg; add `te0802-1eg` when it is needed.
+    # Trenz distributes per-variant Vivado board files (`2cg_s1gb`, `1eg_s1gb`, ...) inside
     # the reference design archive rather than a single Board Store entry, so `boardpart`
-    # is omitted until a canonical revision string is pinned.
+    # is omitted until a canonical string is pinned.
     device: xczu2cg-sbva484-1-e
     device_family: xczu2cg
     pynq_supported: false
@@ -359,7 +362,8 @@ boards:
     display_name: Sipeed Tang Nano 4K
     vendor: sipeed
     # Source: https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-4K/Nano-4K.html
-    device: GW1NSR-LV4CQN48PC7/I6
+    # (Sipeed's own example projects also use PC6/I5; Apicula and nanopynq use PC7/I6, same die.)
+    device: GW1NSR-LV4CQN48PC6/I5
     device_family: gw1ns-4
     pynq_supported: false
     interfaces: []
@@ -367,7 +371,7 @@ boards:
   - board_id: tangnano20k
     display_name: Sipeed Tang Nano 20K
     vendor: sipeed
-    # Source: https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-20K/Nano-20K.html
+    # Source: https://wiki.sipeed.com/hardware/en/tang/tang-nano-20k/nano-20k.html
     device: GW2AR-LV18QN88C8/I7
     device_family: gw2a-18c
     pynq_supported: false
