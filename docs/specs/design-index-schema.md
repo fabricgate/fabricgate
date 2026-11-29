@@ -139,6 +139,13 @@ Known board_id values (the bundled `official.yaml`, see `board-db-schema.md`):
 | `zcu216` | ZCU216 RFSoC | xczu49dr-ffvf1760-2-e |
 | `pynq-z2` | PYNQ-Z2 | xc7z020clg400-1 |
 | `pynq-z1` | PYNQ-Z1 | xc7z020clg400-1 |
+| `ebaz4205` | EBAZ4205 | xc7z010clg400-1 |
+| `te0802` | Trenz Electronic TE0802 | xczu2cg-sbva484-1-e |
+| `tangnano9k` | Sipeed Tang Nano 9K | GW1NR-LV9QN88PC6/I5 |
+| `tangnano4k` | Sipeed Tang Nano 4K | GW1NSR-LV4CQN48PC7/I6 |
+| `tangnano20k` | Sipeed Tang Nano 20K | GW2AR-LV18QN88C8/I7 |
+| `tangmega138kpro` | Sipeed Tang Mega 138K Pro | GW5AST-LV138FPG676AC1/I0 |
+| `shrike-lite` | Vicharak Shrike-Lite | SLG47910V |
 | `pico-ice` | pico-ice | ice40up5k-sg48 |
 | `generic-xczu7ev` | (virtual) | xczu7ev（任意パッケージ）|
 | `generic-xc7z020` | (virtual) | xc7z020（任意パッケージ）|

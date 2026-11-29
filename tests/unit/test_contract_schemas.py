@@ -133,6 +133,34 @@ def test_bundled_official_pynq_boards_resolve_both_ways(
     assert db.lookup_by_boardpart(boardpart) is entry
 
 
+@pytest.mark.parametrize(
+    ("board_id", "vendor", "device", "device_family"),
+    [
+        ("tangnano9k", "sipeed", "GW1NR-LV9QN88PC6/I5", "gw1n-9c"),
+        ("tangnano4k", "sipeed", "GW1NSR-LV4CQN48PC7/I6", "gw1ns-4"),
+        ("tangnano20k", "sipeed", "GW2AR-LV18QN88C8/I7", "gw2a-18c"),
+        ("tangmega138kpro", "sipeed", "GW5AST-LV138FPG676AC1/I0", "gw5ast-138c"),
+        ("shrike-lite", "vicharak", "SLG47910V", "slg47910"),
+        ("ebaz4205", "ebang", "xc7z010clg400-1", "xc7z010"),
+        ("te0802", "trenz", "xczu2cg-sbva484-1-e", "xczu2cg"),
+    ],
+)
+def test_bundled_official_community_and_open_toolchain_boards(
+    board_id: str, vendor: str, device: str, device_family: str
+) -> None:
+    """Bundled Gowin Tang, Renesas ForgeFPGA, and low-cost Zynq boards resolve cleanly by board_id."""
+    from fabricgate.models.board_db import BoardDb, BoardDbFile
+
+    db = BoardDb(BoardDbFile.model_validate(_bundled_board_db()).boards)
+    entry = db.lookup(board_id)
+    assert entry is not None
+    assert entry.vendor == vendor
+    assert entry.device == device
+    assert entry.device_family == device_family
+    assert entry.pynq_supported is False
+    assert entry.virtual is False
+
+
 def _spec_example_manifests() -> list[Any]:
     """Return each complete example manifest in platform-manifest-schema.md, with its line as the id.
 

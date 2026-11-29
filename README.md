@@ -73,6 +73,8 @@ The bundled Board DB (`src/fabricgate/data/board-db/official.yaml`) currently kn
 | Board | Device | Runtime |
 |---|---|---|
 | `pynq-z1`, `pynq-z2` | xc7z020 | `pynq` |
+| `ebaz4205` | xc7z010 | `pynq`, `linux-fpgamgr` |
+| `te0802` | xczu2cg | `pynq`, `linux-fpgamgr` |
 | `zcu104` | xczu7ev | `pynq`, `linux-fpgamgr` |
 | `zcu106` | xczu7ev | `pynq` |
 | `zcu102` | xczu9eg | `pynq` |
@@ -82,10 +84,15 @@ The bundled Board DB (`src/fabricgate/data/board-db/official.yaml`) currently kn
 | `zcu111`, `rfsoc2x2` | xczu28dr | `pynq` |
 | `rfsoc4x2`, `zcu208` | xczu48dr | `pynq` |
 | `zcu216` | xczu49dr | `pynq` |
+| `tangnano9k` | gw1n-9c | `nanopynq`, `programmer` |
+| `tangnano4k` | gw1ns-4 | `nanopynq`, `programmer` |
+| `tangnano20k` | gw2a-18c | `nanopynq`, `programmer` |
+| `tangmega138kpro` | gw5ast-138c | `nanopynq`, `programmer` |
+| `shrike-lite` | slg47910 | `programmer` |
 | `pico-ice` | iCE40UP5K | `nanopynq` (Phase 3, forward reference) |
 | `generic-xc7z020`, `generic-xczu7ev` | — | device-level fallback for boards not yet listed |
 
-A board that is not in this table, such as the Tang Nano 9K (`tangnano9k`), still works when a design publishes that exact `<board>/<runtime>` platform; only the `generic-<device>` fallback needs the board to be listed. Adding a board is a data change; see [CONTRIBUTING.md](CONTRIBUTING.md).
+A board that is not in this table still works when a design publishes that exact `<board>/<runtime>` platform; only automatic `device_family` lookup in `fabricgate build` and the `generic-<device>` fallback need the board to be listed. Adding a board is a data change; see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## SDK
 

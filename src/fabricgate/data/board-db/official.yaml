@@ -119,6 +119,19 @@ boards:
         count: 1
         source: vivado-boardstore # audio_i2s
 
+  - board_id: te0802
+    display_name: Trenz Electronic TE0802
+    vendor: trenz
+    # Source: Trenz Electronic TE0802 Test Board documentation
+    #   https://wiki.trenz-electronic.de/display/PD/TE0802+Test+Board
+    # Trenz distributes revision-specific Vivado board files (`trenz.biz:te0802_*`) inside
+    # the reference design archive rather than a single Board Store entry, so `boardpart`
+    # is omitted until a canonical revision string is pinned.
+    device: xczu2cg-sbva484-1-e
+    device_family: xczu2cg
+    pynq_supported: false
+    interfaces: []
+
   # -------------------------------------------------------------------------
   # AMD Kria SOM (K26) — boardpart names the SOM; the carrier is a board connection
   # -------------------------------------------------------------------------
@@ -199,6 +212,18 @@ boards:
         direction: inout
         count: 1
         source: manual # board.xml: spi (xilinx.com:interface:spi_rtl)
+
+  - board_id: ebaz4205
+    display_name: EBAZ4205
+    vendor: ebang
+    # Source: community hardware schematics and pinout documentation
+    #   https://github.com/xjtuecho/EBAZ4205
+    # No single canonical Vivado Board Store `boardpart` exists (multiple incompatible
+    # community board files circulate), so `boardpart` is omitted.
+    device: xc7z010clg400-1
+    device_family: xc7z010
+    pynq_supported: false
+    interfaces: []
 
   # -------------------------------------------------------------------------
   # Xilinx / AMD RFSoC (Zynq UltraScale+ RFSoC)
@@ -317,6 +342,57 @@ boards:
         direction: inout
         count: 2
         source: vivado-boardstore # sfp2_1x / sfp3_1x (gt_rtl); sfp0_1x / sfp1_1x are commented out in board.xml
+
+  # -------------------------------------------------------------------------
+  # Gowin (Sipeed Tang series)
+  # -------------------------------------------------------------------------
+  - board_id: tangnano9k
+    display_name: Sipeed Tang Nano 9K
+    vendor: sipeed
+    # Source: https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-9K/Nano-9K.html
+    device: GW1NR-LV9QN88PC6/I5
+    device_family: gw1n-9c
+    pynq_supported: false
+    interfaces: []
+
+  - board_id: tangnano4k
+    display_name: Sipeed Tang Nano 4K
+    vendor: sipeed
+    # Source: https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-4K/Nano-4K.html
+    device: GW1NSR-LV4CQN48PC7/I6
+    device_family: gw1ns-4
+    pynq_supported: false
+    interfaces: []
+
+  - board_id: tangnano20k
+    display_name: Sipeed Tang Nano 20K
+    vendor: sipeed
+    # Source: https://wiki.sipeed.com/hardware/en/tang/Tang-Nano-20K/Nano-20K.html
+    device: GW2AR-LV18QN88C8/I7
+    device_family: gw2a-18c
+    pynq_supported: false
+    interfaces: []
+
+  - board_id: tangmega138kpro
+    display_name: Sipeed Tang Mega 138K Pro
+    vendor: sipeed
+    # Source: https://wiki.sipeed.com/hardware/en/tang/tang-mega-138k/mega-138k-pro.html
+    device: GW5AST-LV138FPG676AC1/I0
+    device_family: gw5ast-138c
+    pynq_supported: false
+    interfaces: []
+
+  # -------------------------------------------------------------------------
+  # Renesas ForgeFPGA + RP2040
+  # -------------------------------------------------------------------------
+  - board_id: shrike-lite
+    display_name: Vicharak Shrike-Lite (SLG47910V + RP2040)
+    vendor: vicharak
+    # Source: https://github.com/vicharak-in/shrike (https://vicharak-in.github.io/shrike/)
+    device: SLG47910V
+    device_family: slg47910
+    pynq_supported: false
+    interfaces: []
 
   # -------------------------------------------------------------------------
   # Lattice iCE40 + RP2040
