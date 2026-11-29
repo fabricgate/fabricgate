@@ -1057,12 +1057,24 @@ class TestBuildNpq:
         files = collect_artifacts(tmp_path / "base", index)
         assert "platform:tangnano9k/nanopynq:artifact:base.npq" in files
 
-    def test_fills_device_family_for_a_listed_board(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        npq = _write_npq(tmp_path / "ice", board="pico-ice")
+    @pytest.mark.parametrize(
+        ("board", "expected_family"),
+        [
+            ("pico-ice", "ice40up5k"),
+            ("tangnano9k", "gw1n-9c"),
+            ("tangnano4k", "gw1ns-4"),
+            ("tangnano20k", "gw2a-18c"),
+            ("tangmega138kpro", "gw5ast-138c"),
+        ],
+    )
+    def test_fills_device_family_for_a_listed_board(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, board: str, expected_family: str
+    ) -> None:
+        npq = _write_npq(tmp_path / board, board=board)
         result = _invoke_npq_build(tmp_path, monkeypatch, npq)
         assert result.exit_code == 0, result.output
-        manifest = yaml.safe_load((tmp_path / "base" / "pico-ice" / "nanopynq" / "manifest.yaml").read_text())
-        assert manifest["device_family"] == "ice40up5k"
+        manifest = yaml.safe_load((tmp_path / "base" / board / "nanopynq" / "manifest.yaml").read_text())
+        assert manifest["device_family"] == expected_family
 
     def test_dry_run_writes_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         npq = _write_npq(tmp_path / "gowin")
