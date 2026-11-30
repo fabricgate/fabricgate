@@ -1075,6 +1075,12 @@ def test_is_single_filename_refuses_path_forms(name: str) -> None:
     assert validator.is_single_filename("..design.bit")
 
 
+@pytest.mark.parametrize("name", ["D:evil.bit", "manifest.yaml::$DATA", "manifest.yaml.", "design.bit "])
+def test_is_single_filename_refuses_windows_aliases(name: str) -> None:
+    """On Windows ``D:x`` is on another drive; ``a::$DATA``, ``a.`` and ``a `` name the file ``a`` (#202)."""
+    assert not validator.is_single_filename(name)
+
+
 def _manifest_naming(hwh: str, bundle: str | None = None) -> Any:
     from fabricgate.models.platform_manifest import parse_platform_manifest
 

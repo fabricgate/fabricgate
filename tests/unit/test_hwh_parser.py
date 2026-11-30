@@ -1193,6 +1193,16 @@ def test_build_does_not_write_through_a_symlink_in_the_output(
     assert (victim / "keep.txt").read_text() == "keep"
 
 
+def test_build_reports_a_symlink_loop_in_the_output(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A loop fails like any other write error (exit 4), not with a traceback, on every Python version."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "zcu104").symlink_to("zcu104")
+    result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", str(out)], _BUILD_INPUT)
+    assert result.exit_code == 4, result.output
+    assert "Write failed" in result.output
+
+
 def test_build_npq_refuses_an_oversized_file_before_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     npq = _write_npq(tmp_path / "gowin")
     npq.write_bytes(b" " * (MAX_NPQ_BYTES + 1))

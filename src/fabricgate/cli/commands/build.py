@@ -575,7 +575,12 @@ def _write_outputs(
             click.echo(f"Error: {problem}", err=True)
             exit_with(FailureKind.INVALID)
     for path in (index_path, manifest_path, *copy_paths):
-        if path.is_symlink() or not path.parent.resolve().is_relative_to(out_root.resolve()):
+        try:
+            outside = not path.parent.resolve().is_relative_to(out_root.resolve())
+        except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; on 3.13 mkdir below fails instead
+            click.echo(f"Error: Write failed: {exc}", err=True)
+            exit_with(FailureKind.INFRA)
+        if path.is_symlink() or outside:
             click.echo(f"Error: {path} is a symbolic link or leads outside {out_root}", err=True)
             exit_with(FailureKind.INVALID)
 

@@ -530,7 +530,11 @@ def _commit(staging: Path, target: Path) -> None:
     # Checked before anything is created or moved, so a refusal or a conflict leaves target as it was.
     root = target.resolve()
     for _, dest in moves:
-        if not dest.parent.resolve().is_relative_to(root):
+        try:
+            parent = dest.parent.resolve()
+        except RuntimeError:  # a symlink loop on Python 3.11 and 3.12; on 3.13 mkdir below raises this OSError
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(dest.parent)) from None
+        if not parent.is_relative_to(root):
             raise IntegrityError(f"Cannot write {dest}: a symbolic link leads outside {target}")
     for _, dest in moves:
         dest.parent.mkdir(parents=True, exist_ok=True)

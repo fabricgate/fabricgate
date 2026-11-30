@@ -34,13 +34,14 @@ def verify_digest(path: Path, expected_digest: str) -> bool:
 
 
 def is_single_filename(name: str) -> bool:
-    """Return True if *name* is one plain file name: no ``/`` or ``\\``, and not empty, ``.`` or ``..``.
+    """Return True if *name* is one plain file name: not empty, no ``/``, ``\\`` or ``:``, no trailing ``.`` or space.
 
     The string is checked, not ``Path(name).parts``, which turns ``./a``, ``a/`` and ``a/.``
-    into ``a`` and on POSIX keeps ``..\\a`` as one part. Control and other non-printable
-    characters are refused too: a manifest's file names end up in terminal output and on disk.
+    into ``a`` and on POSIX keeps ``..\\a`` as one part. On Windows ``D:a`` is relative to
+    another drive, and ``a::$DATA``, ``a.`` and ``a `` all name the file ``a``. Control and other
+    non-printable characters are refused too: a manifest's file names end up in terminal output and on disk.
     """
-    return name.isprintable() and name not in ("", ".", "..") and "/" not in name and "\\" not in name
+    return bool(name) and name.isprintable() and not name.endswith((".", " ")) and not any(c in name for c in "/\\:")
 
 
 # Pull writes manifest.yaml and the deps/ and shell/ directories next to the artifacts.

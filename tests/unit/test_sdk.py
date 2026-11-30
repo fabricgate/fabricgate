@@ -4940,6 +4940,16 @@ def test_pull_does_not_write_through_a_symlinked_directory(tmp_path: Path, link:
     assert not (out / "manifest.yaml").exists()
 
 
+def test_pull_reports_a_symlink_loop_in_the_output_as_an_os_error(tmp_path: Path) -> None:
+    """Resolving a loop raises RuntimeError on Python 3.11 and 3.12; on 3.13 mkdir fails with OSError instead."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "deps").symlink_to("deps")
+    with pytest.raises(OSError):
+        _pull(_FakeRegistryClientWithDeps(), out)
+    assert not (out / "manifest.yaml").exists()
+
+
 @pytest.mark.parametrize(
     ("extra", "message"),
     [
