@@ -11,7 +11,14 @@ from urllib.parse import urlsplit
 
 import yaml
 
-from fabricgate.client.validator import artifact_refs, is_single_filename, sha256_digest, sha256_hex
+from fabricgate.client.validator import (
+    artifact_refs,
+    contained_file_problem,
+    is_single_filename,
+    manifest_filename_problem,
+    sha256_digest,
+    sha256_hex,
+)
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import NanopynqManifest, PlatformManifest, parse_platform_manifest
 
@@ -100,10 +107,22 @@ def _read_yaml(path: Path) -> dict[str, Any]:
     return data
 
 
+def _project_file(project_dir: Path, path: Path) -> bool:
+    """Return whether *path* exists; raise if it is a symlink, resolves outside *project_dir* or is not a file.
+
+    Push uploads what it reads, so a link in the project must not pull in a file from elsewhere.
+    """
+    if not (path.is_symlink() or path.exists()):
+        return False
+    if problem := contained_file_problem(path, project_dir):
+        raise PublishError(problem)
+    return True
+
+
 def _find_index_path(project_dir: Path) -> Path | None:
     for candidate in ("fabricgate-index.yaml", "fabricgate-index.yml"):
         p = project_dir / candidate
-        if p.exists():
+        if _project_file(project_dir, p):
             return p
     return None
 
@@ -167,7 +186,7 @@ def collect_artifacts(
         files["index"] = index_path.read_bytes()
         index_data = yaml.safe_load(files["index"])
     readme_path = project_dir / "README.md"
-    if readme_path.is_file():
+    if _project_file(project_dir, readme_path):
         # Checked here: push uploads the artifacts before the parts, so a refused readme would come too late.
         readme = readme_path.read_bytes()
         if len(readme) > MAX_README_BYTES:
@@ -178,19 +197,28 @@ def collect_artifacts(
             raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
         files["readme"] = readme
 
+    platform_keys = [str(entry.platform) for entry in index.platforms]
+    if repeated := sorted({key for key in platform_keys if platform_keys.count(key) > 1}):
+        # The index allows one platform per shell, but its parts are keyed by platform alone.
+        msg = f"Push sends one manifest per platform, but {', '.join(repeated)} is listed more than once in the index"
+        raise PublishError(msg)
+
     for entry in index.platforms:
         platform_key = entry.platform  # e.g. "xc7z020/pynq"
 
         # Convention: manifest lives at <board_id>/<runtime>/manifest.yaml
         manifest_rel = f"{platform_key}/manifest.yaml"
         manifest_path = project_dir / manifest_rel
-        if not manifest_path.exists():
+        if not _project_file(project_dir, manifest_path):
             msg = f"Manifest not found: {manifest_path}"
             raise PublishError(msg)
 
         manifest = load_platform_manifest(manifest_path)
         manifest_bytes = manifest_path.read_bytes()
         files[f"platform:{platform_key}:manifest"] = manifest_bytes
+        # Pull would refuse it: the files would overwrite each other or the manifest.
+        if problem := manifest_filename_problem(manifest):
+            raise PublishError(f"{manifest_rel}: {problem}")
 
         # Collect artifact files from the manifest
         artifact_dir = manifest_path.parent
@@ -200,7 +228,11 @@ def collect_artifacts(
                 # The check below needs the bytes, and a URL-published file is not read locally.
                 raise PublishError(f"{npq_name} (nanopynq metadata) cannot be published by URL; upload it instead")
             npq_path = artifact_dir / npq_name
-            if is_single_filename(npq_name) and npq_path.is_file() and npq_path.stat().st_size > MAX_NPQ_BYTES:
+            if (
+                is_single_filename(npq_name)
+                and _project_file(project_dir, npq_path)
+                and npq_path.stat().st_size > MAX_NPQ_BYTES
+            ):
                 raise PublishError(f"{npq_path} is larger than {MAX_NPQ_BYTES} bytes")
         filled: dict[str, str] = {}
         for ref in artifact_refs(manifest):
@@ -211,7 +243,8 @@ def collect_artifacts(
                 raise PublishError(msg)
             artifact_path = artifact_dir / ref.file
             url = artifact_urls.get(ref.file)
-            if url is None and not artifact_path.exists():
+            local = _project_file(project_dir, artifact_path)
+            if url is None and not local:
                 msg = f"Artifact not found: {artifact_path}"
                 raise PublishError(msg)
             # Verify digest if declared
@@ -224,7 +257,7 @@ def collect_artifacts(
                         raise PublishError(msg)
                     # The registry checks the upload against this value, so send the real hash.
                     filled[ref.file] = sha256_hex(artifact_path)
-                elif artifact_path.exists():
+                elif local:
                     actual = sha256_digest(artifact_path)
                     expected = f"sha256:{ref.sha256}"
                     if actual != expected:
@@ -279,7 +312,7 @@ def collect_artifacts(
                 msg = f"Invalid attestation bundle filename in {manifest_rel}: {bundle!r}"
                 raise PublishError(msg)
             bundle_path = artifact_dir / bundle
-            if bundle_path.is_file():
+            if _project_file(project_dir, bundle_path):
                 files[f"platform:{platform_key}:attestation:{bundle}"] = bundle_path.read_bytes()
             elif sha_warnings is not None:
                 # Earlier clients never uploaded the bundle, so a missing file stays a warning.

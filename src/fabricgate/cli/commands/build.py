@@ -13,10 +13,10 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from fabricgate.cli.exit_codes import exit_with
-from fabricgate.cli.formatting import sanitize
+from fabricgate.cli.formatting import sanitize, sanitize_lines
 from fabricgate.client.errors import FailureKind
 from fabricgate.client.publisher import MAX_NPQ_BYTES, PublishError, check_npq
-from fabricgate.client.validator import is_single_filename, sha256_hex
+from fabricgate.client.validator import contained_file_problem, is_single_filename, sha256_hex
 from fabricgate.models.board_db import BoardDb
 from fabricgate.models.common import DesignName, SemVer
 from fabricgate.models.design_index import DesignIndex
@@ -262,8 +262,9 @@ def _build_nanopynq(
     """Build a nanopynq platform: board and bitstream come from the .npq, which sits next to the bitstream."""
     board, bitstream_file = _read_npq_target(npq_path)
     bitstream_path = npq_path.parent / bitstream_file
-    if not bitstream_path.is_file():
-        click.echo(f"Error: {npq_path.name} names bitstream {bitstream_file}, not found in {npq_path.parent}", err=True)
+    # A symlink here would copy a file from elsewhere into the project, past push's own check.
+    if problem := contained_file_problem(bitstream_path, npq_path.parent):
+        click.echo(f"Error: {npq_path.name} names bitstream {bitstream_file}: {problem}", err=True)
         exit_with(FailureKind.INVALID)
     try:
         check_npq(
@@ -490,7 +491,7 @@ def _parse_hwh_and_report(hwh_path: Path) -> HwhInfo:
         exit_with(FailureKind.GENERIC)
 
     if hwh_info.boardpart:
-        click.echo(f"  BOARDPART: {hwh_info.boardpart}")
+        click.echo(f"  BOARDPART: {sanitize(hwh_info.boardpart)}")
     else:
         click.echo("  BOARDPART: (not found)")
     if hwh_info.interfaces:
@@ -504,7 +505,7 @@ def _parse_hwh_and_report(hwh_path: Path) -> HwhInfo:
             bs_names = [
                 i.vlnv.split(":")[-2] if ":" in i.vlnv else i.vlnv for i in hwh_info.interfaces if i.is_board_specific
             ]
-            iface_summary += f", board-specific: {', '.join(bs_names)}"
+            iface_summary += f", board-specific: {sanitize(', '.join(bs_names))}"
         click.echo(f"  EXTERNALINTERFACES: {iface_summary}")
     else:
         click.echo("  EXTERNALINTERFACES: (none)")
@@ -528,25 +529,27 @@ def _choose_board(hwh_info: HwhInfo) -> tuple[str, str | None]:
 
     entry = db.lookup_by_boardpart(hwh_info.boardpart)
     if entry:
-        click.echo(f"  → Board DB match: {entry.board_id} ({entry.display_name})")
+        click.echo(sanitize(f"  → Board DB match: {entry.board_id} ({entry.display_name})"))
         return entry.board_id, entry.device_family
 
     # Not in Board DB — propose virtual board
     click.echo("  → Board DB: not found")
     proposed_board_id, device_family = _resolve_board_id(hwh_info, db)
+    # The suggested board id embeds the device family and package read from the .hwh PART.
+    shown_board_id = sanitize(proposed_board_id)
     if hwh_info.design_portability == "axi-only":
-        click.echo(f"  → Suggest: {proposed_board_id}")
+        click.echo(f"  → Suggest: {shown_board_id}")
         if not click.confirm(
-            f"\n  Board '{hwh_info.boardpart}' is not in the Board DB.\n"
-            f"  Treat as {proposed_board_id} (AXI-only, any {device_family} board)?",
+            f"\n  Board '{sanitize(hwh_info.boardpart)}' is not in the Board DB.\n"
+            f"  Treat as {shown_board_id} (AXI-only, any {sanitize(device_family)} board)?",
             default=True,
         ):
             click.echo("Aborted.", err=True)
             exit_with(FailureKind.GENERIC)
     else:
-        click.echo(f"  → Suggest: {proposed_board_id}")
+        click.echo(f"  → Suggest: {shown_board_id}")
         if not click.confirm(
-            f"\n  Platform will be registered as: {proposed_board_id}/<runtime>\n  Continue?",
+            f"\n  Platform will be registered as: {shown_board_id}/<runtime>\n  Continue?",
             default=True,
         ):
             click.echo("Aborted.", err=True)
@@ -573,16 +576,33 @@ def _write_outputs(
     index_path = out_root / "fabricgate-index.yaml"
     copy_paths = [manifest_path.parent / name for name in copies]
 
+    # Copying from a symlink would hand push a file it refuses to read itself; writing through one
+    # (or through a symlinked directory) would overwrite a file outside the output directory.
+    for source in copies.values():
+        if problem := contained_file_problem(source, source.parent):
+            click.echo(f"Error: {problem}", err=True)
+            exit_with(FailureKind.INVALID)
+    for path in (index_path, manifest_path, *copy_paths):
+        try:
+            outside = not path.parent.resolve().is_relative_to(out_root.resolve())
+        except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; on 3.13 mkdir below fails instead
+            click.echo(f"Error: Write failed: {exc}", err=True)
+            exit_with(FailureKind.INFRA)
+        if path.is_symlink() or outside:
+            click.echo(f"Error: {path} is a symbolic link or leads outside {out_root}", err=True)
+            exit_with(FailureKind.INVALID)
+
     click.echo("\nGenerated:")
     if dry_run:
         click.echo(f"  (dry-run) {index_path}")
         click.echo(f"  (dry-run) {manifest_path}")
         for path in copy_paths:
             click.echo(f"  (dry-run) {path}")
+        # safe_dump(allow_unicode=True) leaves bidi overrides in interface names (from the .hwh) as is.
         click.echo("\n--- fabricgate-index.yaml ---")
-        click.echo(index_yaml)
+        click.echo(sanitize_lines(index_yaml))
         click.echo(f"--- {platform_id}/manifest.yaml ---")
-        click.echo(manifest_yaml)
+        click.echo(sanitize_lines(manifest_yaml))
         return
 
     # A second build into the same folder would replace the index, dropping the platforms it listed.

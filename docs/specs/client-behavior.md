@@ -194,12 +194,17 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 
 各アーティファクトをダウンロードした後、その SHA-256（hex）を対応する manifest の `sha256` と照合せねばならない。不一致は整合性エラー（`IntegrityError`）として中断すべきである（`client/validator.py:23-25` `verify_artifact`〔hex 比較〕、`client/puller.py:312-324`）。なお `verify_digest`（`validator.py:28-30`）は `sha256:` 付き完全形を扱う別関数である（§2.3 の 2 形式の区別に対応）。root・依存・shell の全アーティファクトに適用する。既定で有効（opt-out 可）。
 
+マニフェスト自体も、書き込む前に照合する（`client/puller.py` `_fetch_manifest`）:
+
+- root・依存・shell の各マニフェストの `design_ref` と `runtime` は、要求した ref と runtime（依存・shell ではサーバーが解決したもの）と一致しなければならない。署名検証の有無を問わない。digest 検証を opt-out したときは照合しない（push は manifest の `design_ref` と公開する版の一致を検査してこなかったため、食い違う既存版がある）。`board` は照合しない（§10.2 と同じ理由）。
+- root マニフェストの SHA-256 は、選んだ platform の `digest` と一致しなければならない。digest 検証を opt-out したときは照合しない（index の digest を照合する前に公開された版では、古い digest が残っていることがあるため）。cache index の `digest` には、受け取ったマニフェストの値を記録する。
+
 ### 10.2 Attestation 検証（MAY、opt-in）
 
 署名検証は任意機能である（`--verify-attestation`、`client/puller.py` `_verify_manifest_attestation`）:
 
 - 署名の対象は各プラットフォームの `manifest.yaml` である。Manifest の `attestation.bundle` は `cosign sign-blob manifest.yaml --bundle <bundle>` で作られた Sigstore bundle を指す（`platform-manifest-schema.md` §7.5）。
-- ルート・依存・shell の各マニフェストについて、マニフェストを取得した直後に bundle を `artifacts/{bundle}` から取得し、`cosign verify-blob manifest.yaml --bundle <bundle> <署名者>` を実行する。検証はアーティファクトのダウンロードより前に行い、失敗したらアーティファクトを 1 つも書き込まない。
+- ルート・依存・shell の各マニフェストについて、マニフェストを取得した直後に bundle を `artifacts/{bundle}` から取得し、`cosign verify-blob --bundle <bundle> <署名者> -- manifest.yaml` を実行する（パスは絶対パス。`--` の後に置くので、`-` で始まるパスもフラグと解釈されない）。検証はアーティファクトのダウンロードより前に行い、失敗したらアーティファクトを 1 つも書き込まない。
 - アーティファクトはマニフェストの sha256 で照合される（§10.1）ため、マニフェストの署名でプラットフォームの全アーティファクトが保証される。
 - 署名者は鍵（cosign `--key`）か、keyless の証明書 ID と OIDC issuer（cosign `--certificate-identity` / `--certificate-oidc-issuer`）で指定し、必須とする。
 - `attestation` を宣言していないマニフェストは検証失敗とする（opt-in した利用者に未検証のまま通さない）。
@@ -213,6 +218,12 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 - `cosign` バイナリが PATH に必要。未導入は INFRA、検証失敗・タイムアウトは INVALID。
 - 公開の Rekor 以外の transparency log（独自の trusted root）は未対応。
 
+### 10.3 ファイル名と出力先への書き込み（SHOULD）
+
+- マニフェストのアーティファクト名と `attestation.bundle` は 1 つのファイル名でなければならない（`/`・`\`・`:` を含まず、空でなく、`.` や空白で終わらず、制御文字を含まない。`.`・`..` も拒否される）。Windows では `D:a` が別ドライブのカレントディレクトリを指し、`a::$DATA`・`a.`・`a ` が `a` と同じファイルになるため。
+- `manifest.yaml` / `manifest.yml` / `manifest.json` / `deps` / `shell` は予約名とする。予約名を使うマニフェストと、同じ名前を 2 回使うマニフェスト（大文字小文字は区別しない）は `IntegrityError` で中断する。どちらも pull 先で manifest・他のファイル・`deps/`・`shell/` を上書きするため。push も同じマニフェストを拒否する。
+- pull は出力先の中の一時ディレクトリにマニフェスト・bundle・アーティファクトを書き、すべての検証（digest・attestation・宣言の照合）が通ってから 1 ファイルずつ `os.replace` で出力先へ移す。検証に失敗した pull は出力先にファイルを残さず、以前の pull のファイルも変えない（移動の途中でファイルシステムのエラーが起きた場合は、一部だけ置き換わることがある）。出力先にあるファイルのシンボリックリンクは辿らずに置き換える。出力先の外へ通じるディレクトリのシンボリックリンク（`deps/` など）があれば、何も移さずに `IntegrityError` で中断する。
+
 ---
 
 ## 11. ローカルキャッシュ layout（参考・非規範）
@@ -220,7 +231,7 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 > SDK は独自のキャッシュ実装を採ってよい。以下は fabricgate リファレンスクライアントの実装（`client/cache.py`）。
 
 - ルート: `~/.fabricgate/cache/`（`--cache-dir` / `FG_CACHE_DIR`）。
-- インデックス: `index.json`（`CacheIndex` = `CacheEntry[]`。各 entry: `name` / `version` / `platform` / `path` / `pulled_at` / `digest`）。pull の記録で、`path` は pull の出力先。`fabricgate list` が表示する。キャッシュヒットの判定には使わない。
+- インデックス: `index.json`（`CacheIndex` = `CacheEntry[]`。各 entry: `name` / `version` / `platform` / `path` / `pulled_at` / `digest`。`digest` は受け取ったマニフェストの SHA-256）。更新（読み込み→変更→書き込み）は `index.lock` の排他ロック下で行う。pull の記録で、`path` は pull の出力先。`fabricgate list` が表示する。キャッシュヒットの判定には使わない。
 - アーティファクトの実体: `blobs/sha256/<64-hex>`。ファイル名はその内容の sha256（§5 のサーバ CAS と同じ考え方で、人間可読ではない）。
 - ヒット: マニフェストのアーティファクト `sha256` と同名の blob があり、読み出した内容の sha256 が一致する場合。一致しなければ blob を削除してダウンロードする。マニフェストと署名（`--verify-attestation`）は毎回 registry から取得して検証する。
 - blob は一時ファイルに書いてから rename する。blob の読み書きの失敗は警告に留め、pull は続ける。
@@ -290,7 +301,7 @@ binding reads the same result rather than re-deriving it.
 | `NOT_FOUND` | HTTP 404 |
 | `UNRESOLVABLE` | HTTP 409 + wire code `DEPENDENCY_UNRESOLVABLE` |
 | `SHELL_NOT_FOUND` | HTTP 409 + wire code `SHELL_NOT_FOUND` |
-| `INVALID` | HTTP 409 (other) / 400 / 422 / 429 |
+| `INVALID` | HTTP 409 (other) / 400 / 413 / 415 / 422 / 429 |
 | `INFRA` | HTTP ≥ 500, or transport failure (`NetworkError`) |
 | `GENERIC` | anything else |
 

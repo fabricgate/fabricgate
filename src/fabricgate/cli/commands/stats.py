@@ -8,6 +8,7 @@ from typing import Literal, cast
 import click
 
 from fabricgate.cli.exit_codes import sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.models.cli import NamespaceStatsInfo
 from fabricgate.sdk import api as sdk_api
 
@@ -63,22 +64,22 @@ def stats_cmd(
         return
 
     if isinstance(result, NamespaceStatsInfo):
-        click.echo(f"Namespace: {result.namespace}  (total: {result.total_downloads:,} downloads)")
+        click.echo(f"Namespace: {sanitize(result.namespace)}  (total: {result.total_downloads:,} downloads)")
         click.echo("")
         click.echo("Top designs:")
         if not result.top_designs:
             click.echo("  (no data)")
         else:
             for idx, top_design in enumerate(result.top_designs, start=1):
-                click.echo(f"  {idx}. {top_design.name:<24} {top_design.total_downloads:,}")
+                click.echo(f"  {idx}. {sanitize(top_design.name):<24} {top_design.total_downloads:,}")
         click.echo("")
         click.echo(f"  Last 7d: {result.last_7d:,}    Last 30d: {result.last_30d:,}")
         return
 
     header_name = result.name if result.version is None else f"{result.name}:{result.version}"
-    click.echo(f"{header_name}  (total: {result.total_downloads:,} downloads)")
+    click.echo(f"{sanitize(header_name)}  (total: {result.total_downloads:,} downloads)")
     click.echo("")
-    click.echo(f"{result.period.capitalize()} downloads")
+    click.echo(f"{sanitize(result.period.capitalize())} downloads")
 
     max_downloads = max((item.downloads for item in result.series), default=0)
     if not result.series:
@@ -86,7 +87,7 @@ def stats_cmd(
     else:
         for point in result.series:
             bar = _render_ascii_bar(point.downloads, max_downloads)
-            click.echo(f"  {point.date}  {bar:<40}  {point.downloads}")
+            click.echo(f"  {sanitize(point.date)}  {bar:<40}  {point.downloads}")
 
     if result.last_7d is not None and result.last_30d is not None:
         click.echo("")

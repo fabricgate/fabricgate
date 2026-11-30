@@ -76,8 +76,8 @@ fabricgate pull <design-ref> [--platform <board_id/runtime>] [--output <dir>] [-
 **Options:**
 - `--platform`: Target platform (format: `board_id/runtime`). If omitted, uses `FG_PLATFORM` env var. If neither is set and multiple platforms exist, shows selection prompt. Resolution is two-stage: exact match first; on miss, if `board_id` is a Board DB-registered real board (not `generic-*`), falls back to `generic-{device_family}/{runtime}` (family fallback, see below).
 - `--output`: Output directory (default: `./<design>-<version>/`)
-- `--verify`: Verify all artifact checksums after download (default: true)
-- `--verify-attestation`: 各マニフェスト（ルート・依存・shell）の cosign 署名を検証する（cosign CLI が必要）。マニフェストの `attestation.bundle` を取得し、`cosign verify-blob manifest.yaml --bundle <bundle>` で検証してからアーティファクトをダウンロードする。アーティファクトはマニフェストの sha256 で検証されるため、マニフェストの署名でプラットフォーム全体が保証される。`attestation` を宣言していないマニフェスト、および `design_ref` / `runtime` が要求と一致しないマニフェストは失敗とする。依存と shell は、署名済みマニフェストの宣言とも照合する: shell はルートの `shell_dependency` と名前・バージョンが一致し、固定された sha256 のアーティファクトを持たねばならない。依存は、ルートから宣言をたどって届くマニフェスト(ルートと、受け入れた依存)が宣言し、その制約と platform(省略時はルートの platform)を満たすものだけを受け入れ、同じ design が複数返されたら失敗とし、宣言された必須の依存が欠けていても失敗とする(いずれも exit 3、アーティファクトは 1 つも書かない)。`--deps-only` でもルートマニフェストを取得して署名を検証する(ルートは書き出さない)。下の署名者指定（鍵、または証明書 ID と OIDC issuer の組）が必須。`--no-verify` とは併用できない（exit 3）
+- `--verify`: Verify all artifact checksums after download (default: true). `--no-verify` also skips checking each manifest's `design_ref` / `runtime` against the request and the root manifest against the registry's `digest`
+- `--verify-attestation`: 各マニフェスト（ルート・依存・shell）の cosign 署名を検証する（cosign CLI が必要）。マニフェストの `attestation.bundle` を取得し、`cosign verify-blob --bundle <bundle> <署名者> -- manifest.yaml` で検証してからアーティファクトをダウンロードする。アーティファクトはマニフェストの sha256 で検証されるため、マニフェストの署名でプラットフォーム全体が保証される。`attestation` を宣言していないマニフェスト、および `design_ref` / `runtime` が要求と一致しないマニフェストは失敗とする。依存と shell は、署名済みマニフェストの宣言とも照合する: shell はルートの `shell_dependency` と名前・バージョンが一致し、固定された sha256 のアーティファクトを持たねばならない。依存は、ルートから宣言をたどって届くマニフェスト(ルートと、受け入れた依存)が宣言し、その制約と platform(省略時はルートの platform)を満たすものだけを受け入れ、同じ design が複数返されたら失敗とし、宣言された必須の依存が欠けていても失敗とする(いずれも exit 3、アーティファクトは 1 つも書かない)。`--deps-only` でもルートマニフェストを取得して署名を検証する(ルートは書き出さない)。下の署名者指定（鍵、または証明書 ID と OIDC issuer の組）が必須。`--no-verify` とは併用できない（exit 3）
 - `--attestation-key`: マニフェストの署名に使われた公開鍵（ファイルパスまたは KMS URI）。cosign の `--key` に渡す
 - `--certificate-identity` / `--certificate-oidc-issuer`: keyless 署名の署名者 ID と OIDC issuer。2 つとも指定する。`--attestation-key` とは併用できない。これら 3 つを `--verify-attestation` なしで指定すると exit 3
 - `--no-deps`: 依存記述を無視してルート Design のみ取得する
@@ -266,6 +266,9 @@ Published: fabricgate/blink:1.0.0 (2 platforms)
 - Design Index schema validation
 - All Platform Manifests schema validation
 - All artifact files exist and match declared SHA-256 digests
+- Every file push reads from the project (the index, `README.md`, manifests, artifacts, the attestation bundle) is a regular file inside the project directory: a symbolic link, a path that resolves outside the project (through a symlinked directory) or a directory is refused (exit 3)
+- Artifact and attestation bundle names are plain file names, none of them reserved (`manifest.yaml`, `manifest.yml`, `manifest.json`, `deps`, `shell`) and none used twice in one manifest (case-insensitive), so that `pull` can place them side by side (client-behavior.md §10.3)
+- Each `platform` appears once in the Design Index: push sends one manifest per platform (`platform:{board_id}/{runtime}:manifest`), so one platform listed with two `shell_dependency` values is refused (exit 3)
 - Design Index digests are computed from the Platform Manifests being uploaded and written into the uploaded index (the local file is not changed). A hand-written digest that differs prints a warning; the placeholder that `fabricgate build` writes does not
 - `bitstream_type: partial` の場合、`shell_dependency` が指定されていること (`SHELL_DEPENDENCY_REQUIRED`)
 - `shell_dependency` の参照先デザイン・バージョンがレジストリに存在すること (`SHELL_NOT_FOUND`)
@@ -401,6 +404,8 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
 
 **nanopynq（`--npq`）:** `.npq` の `board` をボード、`bitstream.file`（`.npq` と同じディレクトリのファイル）をビットストリームとし、runtime は `nanopynq` に決まる（Runtime は尋ねない）。名前・バージョン・説明・タグは上と同じく尋ねる。書く前に push と同じ `.npq` の確認（platform-manifest-schema.md §5.2）をビットストリームの実際の sha256 で行い、通らなければ exit 3。manifest は bitstream と `metadata`（`.npq`）を宣言し、両方のファイルを manifest と同じディレクトリにコピーするので、そのまま push できる。Board DB に載っているボードなら `device_family` も埋める。
 
+**シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
+
 **Behavior:**
 
 ```
@@ -461,7 +466,7 @@ Run `fabricgate push ./my-design/` to publish.
 **Exit codes:**
 - 0: 生成成功
 - 1: HWH ファイルが見つからない / HWH パース失敗 / 非 TTY で複数 HWH が見つかり `--hwh` 未指定 / Board DB 未登録ボードの確認プロンプトを中断 / 正しいデザイン名か SemVer のバージョンが入力されないまま入力が終わった
-- 3: 生成した index か manifest が push の検証を通らない（何も書かない）
+- 3: 生成した index か manifest が push の検証を通らない / コピー元か書き出し先がシンボリックリンク（何も書かない）
 - 4: Board DB 読み込み失敗 / 生成先ディレクトリへの書き込み・HWH のコピー失敗（infrastructure）
 
 ---
@@ -887,6 +892,7 @@ fabricgate push ./my-design/ --token fgk_Abc123...
 > `~/.fabricgate/credentials.json` に保存した資格情報より優先して `Authorization: Bearer` に使う
 > （空文字は未設定と同じ扱い）。値はログ・`--json` 出力・エラーメッセージに出さない。
 > `search` / `info` / `stats` / `diff` / `watch` / `license-check` は資格情報を使わない。
+> `pull` はこの変数を送らず、その registry 用に `fabricgate login` で保存した資格情報があればそれだけを送る。
 >
 > キーのスコープは CLI からは分からないため、`list --remote` / `quota` で `--namespace` を省略すると
 > namespace を決められず失敗する（exit 1）。`--namespace` を指定する。
@@ -1293,23 +1299,25 @@ Yanking 2 versions of community/fft-accel ...
 バージョンを deprecated（非推奨）状態に設定・解除する。
 
 ```
-fabricgate deprecate <design-ref> [<version>...] --message <text> [--successor <design-ref>]
+fabricgate deprecate <design-ref> [<version>...] --message <text> [--successor <version>]
 fabricgate deprecate --undo <design-ref> [<version>...]
 ```
 
 複数バージョンの処理順と途中で失敗したときの扱いは yank（§3.12）と同じ。エラーメッセージの末尾には `(... were deprecated before this error)`（`--undo` では `undeprecated`）と書く。
+
+`--successor` には同じ design の後継バージョン（`X.Y.Z`）を書く。API の `DeprecateRequest.successor` が SemVer のため、design-ref（`community/fft-accel:2.0.0`）は Invalid（3）になり、registry には何も送らない。
 
 **Behavior:**
 
 ```
 $ fabricgate deprecate community/fft-accel:1.0.0 \
     --message "Upgrade to 2.0.0" \
-    --successor community/fft-accel:2.0.0
+    --successor 2.0.0
 
 Deprecating community/fft-accel:1.0.0 ...
   ✓ deprecated  community/fft-accel:1.0.0
   Message: Upgrade to 2.0.0
-  Successor: community/fft-accel:2.0.0
+  Successor: 2.0.0
 
 $ fabricgate deprecate --undo community/fft-accel:1.0.0
 
@@ -1321,7 +1329,7 @@ Undeprecating community/fft-accel:1.0.0 ...
 - 0: Success
 - 1: Design / version not found
 - 2: Permission error（未認証 / 401 / 403）
-- 3: Invalid（不正な design-ref / semver、50 バージョン超）
+- 3: Invalid（不正な design-ref / semver / `--successor`、50 バージョン超）
 - 4: Network error / server 5xx
 
 > 注: `--message` の省略（空白だけの値も含む）、`--undo` と `--message` / `--successor` の同時指定は Click の usage error（exit 2）になる。これは終了コード標準（意味論カテゴリ）とは別レイヤーの引数エラーである。SDK の `deprecate()` を空の `message` で呼んだ場合は Invalid（3）になる。

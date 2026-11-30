@@ -8,6 +8,7 @@ from datetime import UTC, datetime
 import click
 
 from fabricgate.cli.exit_codes import sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.sdk import api as sdk_api
 
 
@@ -42,10 +43,10 @@ def token_create_cmd(
         click.echo(json.dumps(result.model_dump(mode="json"), indent=2))
     else:
         expires_str = str(result.expires_at) if result.expires_at else "(never)"
-        click.echo(f"  Name:    {result.name}")
-        click.echo(f"  Scopes:  {', '.join(result.scopes)}")
+        click.echo(f"  Name:    {sanitize(result.name)}")
+        click.echo(f"  Scopes:  {sanitize(', '.join(result.scopes))}")
         click.echo(f"  Expires: {expires_str}")
-        click.echo(f"\n  Token: {result.key}\n")
+        click.echo(f"\n  Token: {sanitize(result.key)}\n")
         click.echo(
             "  \u26a0  This token is shown only once. Store it in a safe place.",
             err=True,
@@ -79,7 +80,8 @@ def token_list_cmd(obj: dict[str, object]) -> None:
                 status = "active"
             expires = str(k.expires_at.date()) if k.expires_at else "(never)"
             last_used = str(k.last_used_at.date()) if k.last_used_at else "(never)"
-            click.echo(f"{k.id:<5} {k.name:<20} {', '.join(k.scopes):<30} {status:<8} {expires:<16} {last_used}")
+            scopes = sanitize(", ".join(k.scopes))
+            click.echo(f"{k.id:<5} {sanitize(k.name):<20} {scopes:<30} {status:<8} {expires:<16} {last_used}")
 
 
 @token_group.command(name="revoke")

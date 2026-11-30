@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -375,6 +377,18 @@ class TestAuth:
         loaded = load_credentials("https://r.example.com")
         assert loaded is not None
         assert loaded.token == "fgk_from_env"
+
+    def test_token_env_is_skipped_when_not_included(
+        self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """include_env=False: only what was stored for this registry (pull, #203)."""
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred(), p)
+        monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_from_env")
+        loaded = load_credentials("https://r.example.com", p, include_env=False)
+        assert loaded is not None
+        assert loaded.token == "tok-abc"
+        assert load_credentials("https://other.example.com", p, include_env=False) is None
 
     def test_empty_token_env_falls_back_to_stored(
         self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
@@ -1111,6 +1125,170 @@ def test_is_single_filename_refuses_control_characters(name: str) -> None:
     assert is_single_filename("回路.bit")
 
 
+@pytest.mark.parametrize(
+    "name", ["./design.bit", "design.bit/", "design.bit/.", "..\\evil.bit", "sub\\design.bit", ".", ".."]
+)
+def test_is_single_filename_refuses_path_forms(name: str) -> None:
+    """``Path`` reduces these to one part, but none is a plain file name (#202)."""
+    assert not validator.is_single_filename(name)
+    assert validator.is_single_filename("..design.bit")
+
+
+@pytest.mark.parametrize("name", ["D:evil.bit", "manifest.yaml::$DATA", "manifest.yaml.", "design.bit "])
+def test_is_single_filename_refuses_windows_aliases(name: str) -> None:
+    """On Windows ``D:x`` is on another drive; ``a::$DATA``, ``a.`` and ``a `` name the file ``a`` (#202)."""
+    assert not validator.is_single_filename(name)
+
+
+def _manifest_naming(hwh: str, bundle: str | None = None) -> Any:
+    from fabricgate.models.platform_manifest import parse_platform_manifest
+
+    data: dict[str, Any] = {
+        "schema": "fabricgate-platform/v1",
+        "runtime": "pynq",
+        "board": "pynq-z2",
+        "design_ref": "test-ns/blink:1.0.0",
+        "artifacts": {
+            "bitstream": {"file": "design.bit", "sha256": "a" * 64},
+            "hwh": {"file": hwh, "sha256": "b" * 64},
+        },
+    }
+    if bundle is not None:
+        data["attestation"] = {"bundle": bundle, "transparency_log_url": "https://rekor.sigstore.dev"}
+    return parse_platform_manifest(yaml.safe_dump(data))
+
+
+@pytest.mark.parametrize(
+    ("hwh", "bundle", "message"),
+    [
+        ("manifest.yaml", None, "reserved"),
+        ("Manifest.YML", None, "reserved"),
+        ("manifest.json", None, "reserved"),
+        ("deps", None, "reserved"),
+        ("shell", None, "reserved"),
+        ("design.hwh", "manifest.yaml", "reserved"),
+        ("design.bit", None, "more than once"),
+        ("DESIGN.BIT", None, "more than once"),
+        ("design.hwh", "design.hwh", "more than once"),
+    ],
+)
+def test_manifest_filename_problem(hwh: str, bundle: str | None, message: str) -> None:
+    """Pull writes these next to manifest.yaml and into deps/ and shell/, so one would overwrite another (#202)."""
+    problem = validator.manifest_filename_problem(_manifest_naming(hwh, bundle))
+    assert problem is not None and message in problem
+
+
+def test_manifest_filename_problem_accepts_distinct_names() -> None:
+    assert validator.manifest_filename_problem(_manifest_naming("design.hwh", "cosign.bundle")) is None
+
+
+# ============================================================================
+# publisher — files outside the project (#202)
+# ============================================================================
+
+
+def _redigest(project: Path) -> None:
+    """Point the index digest at the manifest as it is now on disk."""
+    manifest_path = project / "xc7z020" / "pynq" / "manifest.yaml"
+    idx_path = project / "fabricgate-index.yaml"
+    idx_data = yaml.safe_load(idx_path.read_text())
+    idx_data["platforms"][0]["digest"] = f"sha256:{hashlib.sha256(manifest_path.read_bytes()).hexdigest()}"
+    idx_path.write_text(yaml.safe_dump(idx_data))
+
+
+def _move_out_and_link(path: Path, outside: Path) -> None:
+    """Move *path* to *outside* and leave a symlink to it in its place."""
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    path.rename(outside)
+    path.symlink_to(outside)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["xc7z020/pynq/manifest.yaml", "xc7z020/pynq/design.hwh", "README.md", "xc7z020/pynq/cosign.bundle"],
+)
+def test_collect_artifacts_refuses_a_symlinked_file(tmp_path: Path, rel: str) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    TestPublisher()._write_project(project)
+    _add_attestation(project, "cosign.bundle")
+    (project / "xc7z020" / "pynq" / "cosign.bundle").write_bytes(b"bundle")
+    (project / "README.md").write_text("# readme\n")
+    idx, _ = load_design_index(project)
+    _move_out_and_link(project / rel, tmp_path / "outside" / Path(rel).name)
+    with pytest.raises(PublishError, match="symbolic link"):
+        collect_artifacts(project, idx)
+
+
+def test_load_design_index_refuses_a_symlinked_index(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    TestPublisher()._write_project(project)
+    _move_out_and_link(project / "fabricgate-index.yaml", tmp_path / "outside" / "fabricgate-index.yaml")
+    with pytest.raises(PublishError, match="symbolic link"):
+        load_design_index(project)
+
+
+def test_collect_artifacts_refuses_a_dangling_symlinked_bundle(tmp_path: Path) -> None:
+    """A missing bundle is only a warning; a symlink in its place is not a missing bundle."""
+    TestPublisher()._write_project(tmp_path)
+    _add_attestation(tmp_path, "cosign.bundle")
+    (tmp_path / "xc7z020" / "pynq" / "cosign.bundle").symlink_to(tmp_path / "nowhere")
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match="symbolic link"):
+        collect_artifacts(tmp_path, idx, sha_warnings=[])
+
+
+def test_collect_artifacts_refuses_a_platform_directory_outside_the_project(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    TestPublisher()._write_project(project)
+    idx, _ = load_design_index(project)
+    _move_out_and_link(project / "xc7z020", tmp_path / "outside" / "xc7z020")
+    with pytest.raises(PublishError, match="outside"):
+        collect_artifacts(project, idx)
+
+
+@pytest.mark.parametrize("rel", ["xc7z020/pynq/manifest.yaml", "xc7z020/pynq/design.hwh"])
+def test_collect_artifacts_refuses_a_directory_in_place_of_a_file(tmp_path: Path, rel: str) -> None:
+    """Refused as invalid input, not left to fail later with IsADirectoryError."""
+    TestPublisher()._write_project(tmp_path)
+    idx, _ = load_design_index(tmp_path)
+    (tmp_path / rel).unlink()
+    (tmp_path / rel).mkdir()
+    with pytest.raises(PublishError, match="not a regular file"):
+        collect_artifacts(tmp_path, idx)
+
+
+def test_collect_artifacts_refuses_a_platform_listed_twice(tmp_path: Path) -> None:
+    """The index allows one platform with two shells, but push sends one manifest per platform."""
+    TestPublisher()._write_project(tmp_path)
+    idx_path = tmp_path / "fabricgate-index.yaml"
+    idx_data = yaml.safe_load(idx_path.read_text())
+    entry = idx_data["platforms"][0]
+    idx_data["platforms"] = [
+        {**entry, "shell_dependency": {"name": f"shell-ns/shell-{n}", "version": "=1.0.0", "sha256": "c" * 64}}
+        for n in ("a", "b")
+    ]
+    idx_path.write_text(yaml.safe_dump(idx_data))
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match="xc7z020/pynq is listed more than once"):
+        collect_artifacts(tmp_path, idx)
+
+
+@pytest.mark.parametrize(("hwh", "message"), [("manifest.yaml", "reserved"), ("design.bit", "more than once")])
+def test_collect_artifacts_refuses_names_pull_would_clobber(tmp_path: Path, hwh: str, message: str) -> None:
+    TestPublisher()._write_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text())
+    data["artifacts"]["hwh"] = {"file": hwh, "sha256": "0" * 64}
+    manifest_path.write_text(yaml.safe_dump(data))
+    _redigest(tmp_path)
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match=message):
+        collect_artifacts(tmp_path, idx)
+
+
 # ============================================================================
 # publisher — nanopynq .npq check
 # ============================================================================
@@ -1249,3 +1427,102 @@ def test_npq_cannot_be_published_by_url(tmp_path: Path) -> None:
     _write_nanopynq_project(tmp_path, _npq())
     with pytest.raises(PublishError, match="cannot be published by URL"):
         _collect(tmp_path, artifact_urls={"base.npq": "https://example.com/base.npq"})
+
+
+# ---------------------------------------------------------------------------
+# Concurrent cache writes (#203)
+# ---------------------------------------------------------------------------
+
+
+def _replace_waiting_for(monkeypatch: pytest.MonkeyPatch, target: Path, parties: int):
+    """Make os.replace onto *target* wait until *parties* threads have each written their temp file."""
+    import os
+    import threading
+
+    barrier = threading.Barrier(parties)
+    real_replace = os.replace
+
+    def _replace(src, dst) -> None:
+        if Path(dst) == target:
+            barrier.wait(timeout=5)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _replace)
+
+
+def _run_threads(target, args_list: list[tuple[Any, ...]]) -> list[BaseException]:
+    import threading
+
+    errors: list[BaseException] = []
+
+    def _run(*args: Any) -> None:
+        try:
+            target(*args)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_run, args=args) for args in args_list]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    return errors
+
+
+def test_concurrent_save_index_calls_do_not_share_a_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _replace_waiting_for(monkeypatch, tmp_path / "index.json", parties=2)
+
+    errors = _run_threads(cache.save_index, [(CacheIndex(), tmp_path), (CacheIndex(), tmp_path)])
+
+    assert errors == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["index.json"]
+
+
+def test_concurrent_put_blob_calls_do_not_share_a_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sha = hashlib.sha256(b"bits").hexdigest()
+    _replace_waiting_for(monkeypatch, tmp_path / "blobs" / "sha256" / sha, parties=2)
+
+    errors = _run_threads(cache.put_blob, [(tmp_path, b"bits"), (tmp_path, b"bits")])
+
+    assert errors == []
+    assert "could not write cache blob" not in caplog.text
+    assert cache.get_blob(tmp_path, sha) == b"bits"
+    assert sorted(p.name for p in (tmp_path / "blobs" / "sha256").iterdir()) == [sha]
+
+
+def test_concurrent_stores_keep_every_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each store reads, changes and writes the index; without a lock, one would drop another's entry."""
+    import time
+
+    real_load = cache.load_index
+
+    def _slow_load(cache_dir: Path | None = None) -> CacheIndex:
+        index = real_load(cache_dir)
+        time.sleep(0.02)  # widen the window between reading and writing the index
+        return index
+
+    monkeypatch.setattr(cache, "load_index", _slow_load)
+    art_dir = tmp_path / "data"
+    art_dir.mkdir()
+    names = [f"a/d{i}" for i in range(8)]
+
+    errors = _run_threads(cache.store, [(name, "1.0.0", "b/r", _FAKE_DIGEST, art_dir, tmp_path) for name in names])
+
+    assert errors == []
+    assert sorted(e.name for e in real_load(tmp_path).entries) == names
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_cache_files_follow_the_umask(tmp_path: Path) -> None:
+    """A cache shared through group permissions stays readable: temp files are not created 0600."""
+    old = os.umask(0o002)
+    try:
+        cache.save_index(CacheIndex(), tmp_path)
+        cache.put_blob(tmp_path, b"bits")
+    finally:
+        os.umask(old)
+    blob = tmp_path / "blobs" / "sha256" / hashlib.sha256(b"bits").hexdigest()
+    assert (tmp_path / "index.json").stat().st_mode & 0o777 == 0o664
+    assert blob.stat().st_mode & 0o777 == 0o664
