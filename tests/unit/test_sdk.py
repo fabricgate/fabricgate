@@ -4927,6 +4927,19 @@ def test_pull_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -
     assert not (out / "manifest.yaml").is_symlink()
 
 
+@pytest.mark.parametrize("link", ["deps", "shell/shell-ns/shell-design/2.0.0"])
+def test_pull_does_not_write_through_a_symlinked_directory(tmp_path: Path, link: str) -> None:
+    out = tmp_path / "out"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (out / link).parent.mkdir(parents=True)
+    (out / link).symlink_to(elsewhere)
+    with pytest.raises(IntegrityError, match="outside"):
+        _pull(_FakeRegistryClientWithDeps(), out)
+    assert list(elsewhere.iterdir()) == []
+    assert not (out / "manifest.yaml").exists()
+
+
 @pytest.mark.parametrize(
     ("extra", "message"),
     [

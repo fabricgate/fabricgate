@@ -523,10 +523,15 @@ def _commit(staging: Path, target: Path) -> None:
     """Move every file under *staging* to the same place under *target*, each with one ``os.replace``.
 
     Called once every manifest and artifact has been checked. ``os.replace`` swaps the directory
-    entry, so a symlink at the destination is replaced rather than written through.
+    entry, so a symlink at the destination is replaced rather than written through; a symlinked
+    directory on the way (``deps/`` and so on) that leads outside *target* is refused.
     """
     moves = [(src, target / src.relative_to(staging)) for src in staging.rglob("*") if src.is_file()]
-    # Checked before the first move, so a conflict does not leave the pull half in place.
+    # Checked before anything is created or moved, so a refusal or a conflict leaves target as it was.
+    root = target.resolve()
+    for _, dest in moves:
+        if not dest.parent.resolve().is_relative_to(root):
+            raise IntegrityError(f"Cannot write {dest}: a symbolic link leads outside {target}")
     for _, dest in moves:
         dest.parent.mkdir(parents=True, exist_ok=True)
         if dest.is_dir() and not dest.is_symlink():
@@ -560,7 +565,9 @@ def pull_design(
     called while root, dependency and shell artifacts are fetched.
 
     Nothing is written to the output directory until every manifest and artifact has
-    been checked; a failed pull leaves the files of an earlier one as they were.
+    been checked, so a pull that fails a check leaves it, with the files of an earlier
+    pull, as it was. Only a file system error while the checked files are moved into
+    place can leave it partly updated.
 
     Raises client-layer exceptions (:class:`PullError` subclasses,
     :class:`RegistryError`, :class:`~fabricgate.client.resolver.ResolutionError`,
