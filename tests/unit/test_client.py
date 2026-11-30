@@ -1066,6 +1066,170 @@ def test_is_single_filename_refuses_control_characters(name: str) -> None:
     assert is_single_filename("回路.bit")
 
 
+@pytest.mark.parametrize(
+    "name", ["./design.bit", "design.bit/", "design.bit/.", "..\\evil.bit", "sub\\design.bit", ".", ".."]
+)
+def test_is_single_filename_refuses_path_forms(name: str) -> None:
+    """``Path`` reduces these to one part, but none is a plain file name (#202)."""
+    assert not validator.is_single_filename(name)
+    assert validator.is_single_filename("..design.bit")
+
+
+@pytest.mark.parametrize("name", ["D:evil.bit", "manifest.yaml::$DATA", "manifest.yaml.", "design.bit "])
+def test_is_single_filename_refuses_windows_aliases(name: str) -> None:
+    """On Windows ``D:x`` is on another drive; ``a::$DATA``, ``a.`` and ``a `` name the file ``a`` (#202)."""
+    assert not validator.is_single_filename(name)
+
+
+def _manifest_naming(hwh: str, bundle: str | None = None) -> Any:
+    from fabricgate.models.platform_manifest import parse_platform_manifest
+
+    data: dict[str, Any] = {
+        "schema": "fabricgate-platform/v1",
+        "runtime": "pynq",
+        "board": "pynq-z2",
+        "design_ref": "test-ns/blink:1.0.0",
+        "artifacts": {
+            "bitstream": {"file": "design.bit", "sha256": "a" * 64},
+            "hwh": {"file": hwh, "sha256": "b" * 64},
+        },
+    }
+    if bundle is not None:
+        data["attestation"] = {"bundle": bundle, "transparency_log_url": "https://rekor.sigstore.dev"}
+    return parse_platform_manifest(yaml.safe_dump(data))
+
+
+@pytest.mark.parametrize(
+    ("hwh", "bundle", "message"),
+    [
+        ("manifest.yaml", None, "reserved"),
+        ("Manifest.YML", None, "reserved"),
+        ("manifest.json", None, "reserved"),
+        ("deps", None, "reserved"),
+        ("shell", None, "reserved"),
+        ("design.hwh", "manifest.yaml", "reserved"),
+        ("design.bit", None, "more than once"),
+        ("DESIGN.BIT", None, "more than once"),
+        ("design.hwh", "design.hwh", "more than once"),
+    ],
+)
+def test_manifest_filename_problem(hwh: str, bundle: str | None, message: str) -> None:
+    """Pull writes these next to manifest.yaml and into deps/ and shell/, so one would overwrite another (#202)."""
+    problem = validator.manifest_filename_problem(_manifest_naming(hwh, bundle))
+    assert problem is not None and message in problem
+
+
+def test_manifest_filename_problem_accepts_distinct_names() -> None:
+    assert validator.manifest_filename_problem(_manifest_naming("design.hwh", "cosign.bundle")) is None
+
+
+# ============================================================================
+# publisher — files outside the project (#202)
+# ============================================================================
+
+
+def _redigest(project: Path) -> None:
+    """Point the index digest at the manifest as it is now on disk."""
+    manifest_path = project / "xc7z020" / "pynq" / "manifest.yaml"
+    idx_path = project / "fabricgate-index.yaml"
+    idx_data = yaml.safe_load(idx_path.read_text())
+    idx_data["platforms"][0]["digest"] = f"sha256:{hashlib.sha256(manifest_path.read_bytes()).hexdigest()}"
+    idx_path.write_text(yaml.safe_dump(idx_data))
+
+
+def _move_out_and_link(path: Path, outside: Path) -> None:
+    """Move *path* to *outside* and leave a symlink to it in its place."""
+    outside.parent.mkdir(parents=True, exist_ok=True)
+    path.rename(outside)
+    path.symlink_to(outside)
+
+
+@pytest.mark.parametrize(
+    "rel",
+    ["xc7z020/pynq/manifest.yaml", "xc7z020/pynq/design.hwh", "README.md", "xc7z020/pynq/cosign.bundle"],
+)
+def test_collect_artifacts_refuses_a_symlinked_file(tmp_path: Path, rel: str) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    TestPublisher()._write_project(project)
+    _add_attestation(project, "cosign.bundle")
+    (project / "xc7z020" / "pynq" / "cosign.bundle").write_bytes(b"bundle")
+    (project / "README.md").write_text("# readme\n")
+    idx, _ = load_design_index(project)
+    _move_out_and_link(project / rel, tmp_path / "outside" / Path(rel).name)
+    with pytest.raises(PublishError, match="symbolic link"):
+        collect_artifacts(project, idx)
+
+
+def test_load_design_index_refuses_a_symlinked_index(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    TestPublisher()._write_project(project)
+    _move_out_and_link(project / "fabricgate-index.yaml", tmp_path / "outside" / "fabricgate-index.yaml")
+    with pytest.raises(PublishError, match="symbolic link"):
+        load_design_index(project)
+
+
+def test_collect_artifacts_refuses_a_dangling_symlinked_bundle(tmp_path: Path) -> None:
+    """A missing bundle is only a warning; a symlink in its place is not a missing bundle."""
+    TestPublisher()._write_project(tmp_path)
+    _add_attestation(tmp_path, "cosign.bundle")
+    (tmp_path / "xc7z020" / "pynq" / "cosign.bundle").symlink_to(tmp_path / "nowhere")
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match="symbolic link"):
+        collect_artifacts(tmp_path, idx, sha_warnings=[])
+
+
+def test_collect_artifacts_refuses_a_platform_directory_outside_the_project(tmp_path: Path) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    TestPublisher()._write_project(project)
+    idx, _ = load_design_index(project)
+    _move_out_and_link(project / "xc7z020", tmp_path / "outside" / "xc7z020")
+    with pytest.raises(PublishError, match="outside"):
+        collect_artifacts(project, idx)
+
+
+@pytest.mark.parametrize("rel", ["xc7z020/pynq/manifest.yaml", "xc7z020/pynq/design.hwh"])
+def test_collect_artifacts_refuses_a_directory_in_place_of_a_file(tmp_path: Path, rel: str) -> None:
+    """Refused as invalid input, not left to fail later with IsADirectoryError."""
+    TestPublisher()._write_project(tmp_path)
+    idx, _ = load_design_index(tmp_path)
+    (tmp_path / rel).unlink()
+    (tmp_path / rel).mkdir()
+    with pytest.raises(PublishError, match="not a regular file"):
+        collect_artifacts(tmp_path, idx)
+
+
+def test_collect_artifacts_refuses_a_platform_listed_twice(tmp_path: Path) -> None:
+    """The index allows one platform with two shells, but push sends one manifest per platform."""
+    TestPublisher()._write_project(tmp_path)
+    idx_path = tmp_path / "fabricgate-index.yaml"
+    idx_data = yaml.safe_load(idx_path.read_text())
+    entry = idx_data["platforms"][0]
+    idx_data["platforms"] = [
+        {**entry, "shell_dependency": {"name": f"shell-ns/shell-{n}", "version": "=1.0.0", "sha256": "c" * 64}}
+        for n in ("a", "b")
+    ]
+    idx_path.write_text(yaml.safe_dump(idx_data))
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match="xc7z020/pynq is listed more than once"):
+        collect_artifacts(tmp_path, idx)
+
+
+@pytest.mark.parametrize(("hwh", "message"), [("manifest.yaml", "reserved"), ("design.bit", "more than once")])
+def test_collect_artifacts_refuses_names_pull_would_clobber(tmp_path: Path, hwh: str, message: str) -> None:
+    TestPublisher()._write_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text())
+    data["artifacts"]["hwh"] = {"file": hwh, "sha256": "0" * 64}
+    manifest_path.write_text(yaml.safe_dump(data))
+    _redigest(tmp_path)
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match=message):
+        collect_artifacts(tmp_path, idx)
+
+
 # ============================================================================
 # publisher — nanopynq .npq check
 # ============================================================================

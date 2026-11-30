@@ -199,7 +199,7 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 署名検証は任意機能である（`--verify-attestation`、`client/puller.py` `_verify_manifest_attestation`）:
 
 - 署名の対象は各プラットフォームの `manifest.yaml` である。Manifest の `attestation.bundle` は `cosign sign-blob manifest.yaml --bundle <bundle>` で作られた Sigstore bundle を指す（`platform-manifest-schema.md` §7.5）。
-- ルート・依存・shell の各マニフェストについて、マニフェストを取得した直後に bundle を `artifacts/{bundle}` から取得し、`cosign verify-blob manifest.yaml --bundle <bundle> <署名者>` を実行する。検証はアーティファクトのダウンロードより前に行い、失敗したらアーティファクトを 1 つも書き込まない。
+- ルート・依存・shell の各マニフェストについて、マニフェストを取得した直後に bundle を `artifacts/{bundle}` から取得し、`cosign verify-blob --bundle <bundle> <署名者> -- manifest.yaml` を実行する（パスは絶対パス。`--` の後に置くので、`-` で始まるパスもフラグと解釈されない）。検証はアーティファクトのダウンロードより前に行い、失敗したらアーティファクトを 1 つも書き込まない。
 - アーティファクトはマニフェストの sha256 で照合される（§10.1）ため、マニフェストの署名でプラットフォームの全アーティファクトが保証される。
 - 署名者は鍵（cosign `--key`）か、keyless の証明書 ID と OIDC issuer（cosign `--certificate-identity` / `--certificate-oidc-issuer`）で指定し、必須とする。
 - `attestation` を宣言していないマニフェストは検証失敗とする（opt-in した利用者に未検証のまま通さない）。
@@ -212,6 +212,12 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 - レジストリは bundle ファイルを `artifacts/{bundle}` で配信できなければならない。配信されない場合、bundle の取得が失敗し pull はエラーになる。
 - `cosign` バイナリが PATH に必要。未導入は INFRA、検証失敗・タイムアウトは INVALID。
 - 公開の Rekor 以外の transparency log（独自の trusted root）は未対応。
+
+### 10.3 ファイル名と出力先への書き込み（SHOULD）
+
+- マニフェストのアーティファクト名と `attestation.bundle` は 1 つのファイル名でなければならない（`/`・`\`・`:` を含まず、空でなく、`.` や空白で終わらず、制御文字を含まない。`.`・`..` も拒否される）。Windows では `D:a` が別ドライブのカレントディレクトリを指し、`a::$DATA`・`a.`・`a ` が `a` と同じファイルになるため。
+- `manifest.yaml` / `manifest.yml` / `manifest.json` / `deps` / `shell` は予約名とする。予約名を使うマニフェストと、同じ名前を 2 回使うマニフェスト（大文字小文字は区別しない）は `IntegrityError` で中断する。どちらも pull 先で manifest・他のファイル・`deps/`・`shell/` を上書きするため。push も同じマニフェストを拒否する。
+- pull は出力先の中の一時ディレクトリにマニフェスト・bundle・アーティファクトを書き、すべての検証（digest・attestation・宣言の照合）が通ってから 1 ファイルずつ `os.replace` で出力先へ移す。検証に失敗した pull は出力先にファイルを残さず、以前の pull のファイルも変えない（移動の途中でファイルシステムのエラーが起きた場合は、一部だけ置き換わることがある）。出力先にあるファイルのシンボリックリンクは辿らずに置き換える。出力先の外へ通じるディレクトリのシンボリックリンク（`deps/` など）があれば、何も移さずに `IntegrityError` で中断する。
 
 ---
 

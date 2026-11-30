@@ -4888,6 +4888,140 @@ def test_pull_digest_mismatch_does_not_overwrite_existing_file(monkeypatch: pyte
     assert not any(p.read_bytes() == b"mismatch" for p in tmp_path.rglob("*") if p.is_file())
 
 
+# ---------------------------------------------------------------------------
+# pull writes nothing until every manifest and artifact has been checked (#202)
+# ---------------------------------------------------------------------------
+
+
+class _BadDepArtifactClient(_FakeRegistryClientWithDeps):
+    """The root and its manifest are fine; a dependency artifact, fetched later, does not match."""
+
+    def download_artifact(self, namespace, design, *args):
+        if design == "dep-design":
+            return b"tampered"
+        return super().download_artifact(namespace, design, *args)
+
+
+def _pull(client, out: Path, **kwargs):
+    return _puller_mod.pull_design(client, "test-ns", "blink", "1.0.0", output=out, **kwargs)
+
+
+def test_pull_failure_leaves_no_file_behind(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    with pytest.raises(IntegrityError, match="Digest mismatch for dependency artifact"):
+        _pull(_BadDepArtifactClient(), out)
+    # Neither the root manifest and artifacts (already checked) nor the staging directory remain.
+    assert list(out.iterdir()) == []
+
+
+def test_pull_failure_keeps_the_previous_pull(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _pull(_FakeRegistryClientWithDeps(), out)
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert out / "manifest.yaml" in before and out / "deps/dep-ns/dep-design/0.1.0/dep.bit" in before
+
+    class _Changed(_BadDepArtifactClient):
+        def get_platform_manifest_bytes(self, namespace, design, *args):
+            data = super().get_platform_manifest_bytes(namespace, design, *args)
+            return data + b"\ndescription: changed\n" if design == "blink" else data
+
+    with pytest.raises(IntegrityError):
+        _pull(_Changed(), out)
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_pull_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    (out / "design.bit").symlink_to(victim)
+    (out / "manifest.yaml").symlink_to(victim)
+    _pull(_FakeRegistryClientWithDeps(), out, no_deps=True, no_shell=True)
+    assert victim.read_text() == "keep"
+    assert not (out / "design.bit").is_symlink() and (out / "design.bit").read_bytes() == b"bitstream-data"
+    assert not (out / "manifest.yaml").is_symlink()
+
+
+@pytest.mark.parametrize("link", ["deps", "shell/shell-ns/shell-design/2.0.0"])
+def test_pull_does_not_write_through_a_symlinked_directory(tmp_path: Path, link: str) -> None:
+    out = tmp_path / "out"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (out / link).parent.mkdir(parents=True)
+    (out / link).symlink_to(elsewhere)
+    with pytest.raises(IntegrityError, match="outside"):
+        _pull(_FakeRegistryClientWithDeps(), out)
+    assert list(elsewhere.iterdir()) == []
+    assert not (out / "manifest.yaml").exists()
+
+
+def test_pull_reports_a_symlink_loop_in_the_output_as_an_os_error(tmp_path: Path) -> None:
+    """Resolving a loop raises RuntimeError on Python 3.11 and 3.12; on 3.13 mkdir fails with OSError instead."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "deps").symlink_to("deps")
+    with pytest.raises(OSError):
+        _pull(_FakeRegistryClientWithDeps(), out)
+    assert not (out / "manifest.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("  hwh:\n    file: manifest.yaml\n", "reserved"),
+        ("  hwh:\n    file: deps\n", "reserved"),
+        ("  hwh:\n    file: design.bit\n", "more than once"),
+    ],
+)
+def test_pull_refuses_names_that_would_overwrite_each_other(tmp_path: Path, extra: str, message: str) -> None:
+    class _Client(_FakeRegistryClientWithDeps):
+        def __init__(self) -> None:
+            super().__init__()
+            text = self.manifest_bytes.decode()
+            hwh_at = text.index("  hwh:")
+            sha_line = text[hwh_at:].splitlines()[2]
+            self.manifest_bytes = (text[:hwh_at] + extra + sha_line + "\n").encode()
+
+    out = tmp_path / "out"
+    with pytest.raises(IntegrityError, match=message):
+        _pull(_Client(), out, no_deps=True, no_shell=True)
+    assert list(out.iterdir()) == []
+
+
+def test_pull_refuses_a_bundle_named_like_an_artifact(tmp_path: Path) -> None:
+    """Fetched before cosign runs, such a bundle would land on a file the manifest also names."""
+
+    class _Client(_FakeRegistryClientWithDeps):
+        def __init__(self) -> None:
+            super().__init__()
+            self.manifest_bytes += _ATTESTATION_YAML.replace("cosign.bundle", "design.hwh").encode()
+
+    out = tmp_path / "out"
+    with pytest.raises(IntegrityError, match="more than once"):
+        _pull(_Client(), out, no_deps=True, no_shell=True)
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("namespace", "design", "version"),
+    [
+        ("..", "blink", "1.0.0"),
+        ("test-ns", "../blink", "1.0.0"),
+        ("test-ns", "blink", "../../x"),
+        ("a/b", "c", "1.0.0"),
+    ],
+)
+def test_pull_design_refuses_unsafe_ref_segments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str, design: str, version: str
+) -> None:
+    """The default output directory is built from design and version (#202)."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="Invalid design ref"):
+        _puller_mod.pull_design(_FakeRegistryClientWithDeps(), namespace, design, version)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_resolve_deps_digest_mismatch_writes_nothing(tmp_path: Path) -> None:
     from fabricgate.models.api.responses import DependenciesResponse
 
@@ -4997,15 +5131,17 @@ def test_verify_manifest_attestation_runs_cosign_on_the_manifest(
         expected_ref="test-ns/blink:1.0.0",
         expected_runtime="pynq",
     )
+    # Flags first, then "--" and the blob: a path starting with "-" cannot be read as a flag (#202).
     assert calls == [
         [
             "cosign",
             "verify-blob",
-            str(tmp_path / "manifest.yaml"),
             "--bundle",
-            str(tmp_path / "cosign.bundle"),
+            str((tmp_path / "cosign.bundle").resolve()),
             "--key",
             "cosign.pub",
+            "--",
+            str((tmp_path / "manifest.yaml").resolve()),
         ]
     ]
     assert (tmp_path / "cosign.bundle").read_bytes() == b"bundle-bytes"
@@ -5029,7 +5165,8 @@ def test_verify_manifest_attestation_keyless_args(tmp_path: Path, monkeypatch: p
         expected_ref="test-ns/blink:1.0.0",
         expected_runtime="pynq",
     )
-    assert calls[0][-4:] == [
+    assert calls[0][-2:] == ["--", str((tmp_path / "manifest.yaml").resolve())]
+    assert calls[0][-6:-2] == [
         "--certificate-identity",
         "https://github.com/acme/blink/.github/workflows/release.yml@refs/heads/main",
         "--certificate-oidc-issuer",

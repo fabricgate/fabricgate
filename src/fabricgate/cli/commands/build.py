@@ -16,7 +16,7 @@ from fabricgate.cli.exit_codes import exit_with
 from fabricgate.cli.formatting import sanitize, sanitize_lines
 from fabricgate.client.errors import FailureKind
 from fabricgate.client.publisher import MAX_NPQ_BYTES, PublishError, check_npq
-from fabricgate.client.validator import is_single_filename, sha256_hex
+from fabricgate.client.validator import contained_file_problem, is_single_filename, sha256_hex
 from fabricgate.models.board_db import BoardDb
 from fabricgate.models.common import DesignName, SemVer
 from fabricgate.models.design_index import DesignIndex
@@ -262,8 +262,9 @@ def _build_nanopynq(
     """Build a nanopynq platform: board and bitstream come from the .npq, which sits next to the bitstream."""
     board, bitstream_file = _read_npq_target(npq_path)
     bitstream_path = npq_path.parent / bitstream_file
-    if not bitstream_path.is_file():
-        click.echo(f"Error: {npq_path.name} names bitstream {bitstream_file}, not found in {npq_path.parent}", err=True)
+    # A symlink here would copy a file from elsewhere into the project, past push's own check.
+    if problem := contained_file_problem(bitstream_path, npq_path.parent):
+        click.echo(f"Error: {npq_path.name} names bitstream {bitstream_file}: {problem}", err=True)
         exit_with(FailureKind.INVALID)
     try:
         check_npq(
@@ -568,6 +569,22 @@ def _write_outputs(
     manifest_path = out_root / platform_id / "manifest.yaml"
     index_path = out_root / "fabricgate-index.yaml"
     copy_paths = [manifest_path.parent / name for name in copies]
+
+    # Copying from a symlink would hand push a file it refuses to read itself; writing through one
+    # (or through a symlinked directory) would overwrite a file outside the output directory.
+    for source in copies.values():
+        if problem := contained_file_problem(source, source.parent):
+            click.echo(f"Error: {problem}", err=True)
+            exit_with(FailureKind.INVALID)
+    for path in (index_path, manifest_path, *copy_paths):
+        try:
+            outside = not path.parent.resolve().is_relative_to(out_root.resolve())
+        except RuntimeError as exc:  # a symlink loop on Python 3.11 and 3.12; on 3.13 mkdir below fails instead
+            click.echo(f"Error: Write failed: {exc}", err=True)
+            exit_with(FailureKind.INFRA)
+        if path.is_symlink() or outside:
+            click.echo(f"Error: {path} is a symbolic link or leads outside {out_root}", err=True)
+            exit_with(FailureKind.INVALID)
 
     click.echo("\nGenerated:")
     if dry_run:
