@@ -2862,13 +2862,29 @@ def test_deprecate_single_version(monkeypatch: pytest.MonkeyPatch) -> None:
     results = sdk_api.deprecate(
         "alice/counter:1.0.0",
         message="Upgrade to 2.0.0",
-        successor="alice/counter:2.0.0",
+        successor="2.0.0",
         registry="http://test",
     )
     assert len(results) == 1
     assert results[0].deprecated is True
     assert results[0].deprecation_message == "Upgrade to 2.0.0"
-    assert results[0].successor == "alice/counter:2.0.0"
+    assert results[0].successor == "2.0.0"
+
+
+class _NoRequestClient:
+    def __init__(self, *_args, **_kwargs) -> None:
+        raise AssertionError("no request may be sent")
+
+
+@pytest.mark.parametrize("successor", ["alice/counter:2.0.0", "v2.0.0", "2.0", "2.0.0-rc1", ""])
+def test_deprecate_rejects_a_successor_that_is_not_a_version(monkeypatch: pytest.MonkeyPatch, successor: str) -> None:
+    """#201: DeprecateRequest.successor is a version (X.Y.Z); anything else is Invalid before any request."""
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _NoRequestClient)
+
+    with pytest.raises(sdk_api.SDKError, match="Invalid successor") as exc_info:
+        sdk_api.deprecate("alice/counter:1.0.0", message="legacy", successor=successor, registry="http://test")
+    assert exc_info.value.code == ExitKind.INVALID
 
 
 def test_undeprecate_single_version(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -9,6 +9,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Fixed
+
+- `fabricgate deprecate` / `sdk.deprecate()` send the deprecation message as `deprecation_message`, the key `DeprecateRequest` defines. They sent `message`, which a registry that follows the contract rejects with `422`. `--successor` / `successor` must now be a version (`X.Y.Z`) of the same design, as `DeprecateRequest.successor` requires; anything else, including the design ref (`ns/design:X.Y.Z`) that the help text and the CLI specification used to show, is exit 3 before a request is sent. No API or schema change.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added

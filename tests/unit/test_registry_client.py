@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import TypeVar
 
 import httpx2
 import pytest
+from pydantic import BaseModel
 
 from fabricgate.client.registry_client import NetworkError, RegistryClient, RegistryError
+from fabricgate.models.api.requests import ApiKeyCreateRequest, DeprecateRequest, YankRequest
 
 _NOW = datetime.now(tz=UTC).isoformat()
+_M = TypeVar("_M", bound=BaseModel)
 
 
 def _transport(
@@ -46,6 +50,11 @@ def _make_client(transport: httpx2.MockTransport, token: str | None = None) -> R
         headers={"Authorization": f"Bearer {token}"} if token else {},
     )
     return client
+
+
+def _sent_body(request: httpx2.Request, model: type[_M]) -> _M:
+    """Read the JSON body *request* sent, as the contract's request *model* (unknown keys fail)."""
+    return model.model_validate_json(request.content)
 
 
 # ---------------------------------------------------------------------------
@@ -523,11 +532,18 @@ class TestYankVersion:
             "yanked": True,
             "yanked_reason": "broken",
         }
-        client = _make_client(_transport(200, body))
+        sent: list[YankRequest] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(_sent_body(request, YankRequest))
+            return httpx2.Response(200, json=body, request=request)
+
+        client = _make_client(httpx2.MockTransport(handler))
 
         result = client.yank_version("demo", "blink", "1.0.0", reason="broken")
 
         assert result.yanked is True
+        assert sent == [YankRequest(reason="broken")]
 
 
 class TestDeprecateVersion:
@@ -537,12 +553,14 @@ class TestDeprecateVersion:
             "version": "1.0.0",
             "deprecated": True,
             "deprecation_message": "Upgrade to 2.0.0",
-            "successor": "demo/blink:2.0.0",
+            "successor": "2.0.0",
         }
+        sent: list[DeprecateRequest] = []
 
         def handler(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "POST"
             assert request.url.path == "/api/v1/namespaces/demo/designs/blink/versions/1.0.0/deprecate"
+            sent.append(_sent_body(request, DeprecateRequest))
             return httpx2.Response(200, json=body, request=request)
 
         transport = httpx2.MockTransport(handler)
@@ -553,11 +571,33 @@ class TestDeprecateVersion:
             "blink",
             "1.0.0",
             message="Upgrade to 2.0.0",
-            successor="demo/blink:2.0.0",
+            successor="2.0.0",
         )
 
         assert result.deprecated is True
         assert result.deprecation_message == "Upgrade to 2.0.0"
+        # #201: the message goes in `deprecation_message`, as DeprecateRequest names it.
+        assert sent == [DeprecateRequest(deprecation_message="Upgrade to 2.0.0", successor="2.0.0")]
+
+    def test_omits_successor_when_not_given(self) -> None:
+        body = {
+            "name": "demo/blink",
+            "version": "1.0.0",
+            "deprecated": True,
+            "deprecation_message": "legacy",
+            "successor": None,
+        }
+        sent: list[DeprecateRequest] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(_sent_body(request, DeprecateRequest))
+            return httpx2.Response(200, json=body, request=request)
+
+        client = _make_client(httpx2.MockTransport(handler))
+
+        client.deprecate_version("demo", "blink", "1.0.0", message="legacy")
+
+        assert [b.model_dump(exclude_unset=True) for b in sent] == [{"deprecation_message": "legacy"}]
 
 
 class TestUndeprecateVersion:
@@ -832,11 +872,10 @@ class TestCreateApiKey:
         def handler(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "POST"
             assert request.url.path == "/api/v1/users/me/api-keys"
-            import json as _json
-
-            req_body = _json.loads(request.content)
-            assert req_body["name"] == "ci-key"
-            assert req_body["scopes"] == ["public:read"]
+            sent = _sent_body(request, ApiKeyCreateRequest)
+            assert sent.name == "ci-key"
+            assert sent.scopes == ["public:read"]
+            assert sent.expires_at == datetime.fromisoformat(_NOW)
             return httpx2.Response(200, json=body, request=request)
 
         transport = httpx2.MockTransport(handler)

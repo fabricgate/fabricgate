@@ -13,7 +13,7 @@ from fabricgate.sdk import api as sdk_api
 @click.command(name="deprecate")
 @click.option("--undo", is_flag=True, help="Clear deprecated state instead of setting it.")
 @click.option("--message", default="", help="Deprecation message.")
-@click.option("--successor", default=None, help="Suggested successor design ref.")
+@click.option("--successor", default=None, help="Version (X.Y.Z) of the same design to use instead.")
 @click.argument("design_ref")
 @click.argument("versions", nargs=-1)
 @click.pass_obj
