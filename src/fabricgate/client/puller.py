@@ -219,19 +219,20 @@ def _fetch_manifest(
     signer: AttestationSigner | None,
     kind: str = "",
     expected_digest: str | None = None,
+    check_ref: bool = True,
 ) -> _FetchedManifest:
     """Fetch one platform's manifest into *dest* and, with *signer*, check its attestation.
 
     *kind* (``""``, ``"dependency"`` or ``"shell"``) only prefixes error messages.
     The manifest is parsed and checked before it is written, so a broken one leaves nothing on disk:
-    it must name the requested design and runtime (not its board: generic fallback serves another
-    board's build), and with *expected_digest* its bytes must hash to it.
+    with *check_ref* it must name the requested design and runtime (not its board: generic fallback
+    serves another board's build), and with *expected_digest* its bytes must hash to it.
     """
     prefix = f"{kind} " if kind else ""
     ref = f"{namespace}/{design}:{version}"
     manifest_bytes = client.get_platform_manifest_bytes(namespace, design, version, board, runtime)
     manifest = parse_platform_manifest(manifest_bytes.decode("utf-8"))
-    if str(manifest.design_ref) != ref or manifest.runtime != runtime:
+    if check_ref and (str(manifest.design_ref) != ref or manifest.runtime != runtime):
         raise IntegrityError(
             f"{prefix}manifest {ref} is for {manifest.design_ref} ({manifest.runtime}), expected {ref} ({runtime})"
         )
@@ -317,6 +318,7 @@ def _fetch_dependencies(
     *,
     include_optional: bool = False,
     signer: AttestationSigner | None = None,
+    check_ref: bool = True,
 ) -> list[tuple[ResolvedDependency, _FetchedManifest]]:
     """Resolve the dependencies and fetch each one's manifest into ``deps/<ns>/<design>/<version>/``.
 
@@ -358,6 +360,7 @@ def _fetch_dependencies(
             dep_dir,
             signer=signer,
             kind="dependency",
+            check_ref=check_ref,
         )
         fetched.append((dep, manifest))
     return fetched
@@ -383,6 +386,7 @@ def _fetch_shell(
     target_dir: Path,
     *,
     signer: AttestationSigner | None = None,
+    check_ref: bool = True,
 ) -> tuple[ShellInfo, _FetchedManifest] | None:
     """Fetch the manifest of the static shell for a partial bitstream, if there is one.
 
@@ -417,6 +421,7 @@ def _fetch_shell(
         shell_dir,
         signer=signer,
         kind="shell",
+        check_ref=check_ref,
     )
     return shell_info, manifest
 
@@ -653,7 +658,7 @@ def pull_design(
         root: _FetchedManifest | None = None
         root_manifest: PlatformManifest | None = None
         # The registry's digest for a version published before it checked index digests can be stale,
-        # so --no-verify skips this check as well.
+        # and push never checked a manifest's design_ref, so --no-verify skips both checks as well.
         root_digest = str(selected.digest) if verify_digests else None
         if not deps_only:
             root = _fetch_manifest(
@@ -666,6 +671,7 @@ def pull_design(
                 staging,
                 signer=signer,
                 expected_digest=root_digest,
+                check_ref=verify_digests,
             )
             root_manifest = root.manifest
         elif signer is not None:
@@ -681,6 +687,7 @@ def pull_design(
                     Path(scratch),
                     signer=signer,
                     expected_digest=root_digest,
+                    check_ref=verify_digests,
                 ).manifest
 
         deps = (
@@ -696,11 +703,14 @@ def pull_design(
                 staging,
                 include_optional=include_optional_deps,
                 signer=signer,
+                check_ref=verify_digests,
             )
         )
         check_shell = not deps_only and not no_shell
         shell = (
-            _fetch_shell(client, namespace, design, version, board_id, runtime, staging, signer=signer)
+            _fetch_shell(
+                client, namespace, design, version, board_id, runtime, staging, signer=signer, check_ref=verify_digests
+            )
             if check_shell
             else None
         )

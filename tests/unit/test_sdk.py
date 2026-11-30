@@ -1603,7 +1603,7 @@ def _with_manifest(attr: str, old: str, new: str) -> type:
     return _Client
 
 
-@pytest.mark.parametrize(
+_MISMATCHED_MANIFESTS = pytest.mark.parametrize(
     ("attr", "old", "new", "message"),
     [
         (
@@ -1627,32 +1627,49 @@ def _with_manifest(attr: str, old: str, new: str) -> type:
     ],
     ids=["root-version", "dependency", "shell"],
 )
+
+
+@_MISMATCHED_MANIFESTS
 def test_pull_rejects_a_manifest_for_another_design_or_runtime(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, old: str, new: str, message: str
 ) -> None:
-    """#203: checked without --verify-attestation too, and even with --no-verify."""
+    """#203: checked without --verify-attestation too (exit 3, nothing written)."""
     _patch_all_rc(monkeypatch, _with_manifest(attr, old, new))
 
     with pytest.raises(sdk_api.SDKError) as exc_info:
-        sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, verify_digests=False)
+        sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path)
 
     assert exc_info.value.code == ExitKind.INVALID
     assert message in str(exc_info.value)
     assert not any(p.suffix in (".bit", ".hwh") for p in tmp_path.rglob("*"))
 
 
-def test_pull_rejects_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+@_MISMATCHED_MANIFESTS
+def test_no_verify_pulls_a_manifest_for_another_design(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, old: str, new: str, message: str
+) -> None:
+    """--no-verify skips the design_ref / runtime check like the digest check: older versions may not match."""
+    _patch_all_rc(monkeypatch, _with_manifest(attr, old, new))
+
+    result = sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, verify_digests=False)
+
+    assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
+    assert result.shell == "shell-ns/shell-design:2.0.0"
+    assert (tmp_path / "design.bit").exists()
+    assert any(new.encode() in p.read_bytes() for p in tmp_path.rglob("manifest.yaml"))
+
+
+class _OtherRuntimeClient(_FakeRegistryClientWithDeps):
     """The registry lists xc7z020/linux-fpgamgr but serves the pynq manifest for it."""
 
-    class _Client(_FakeRegistryClientWithDeps):
-        def get_version(self, namespace, design, version):
-            detail = super().get_version(namespace, design, version)
-            [entry] = detail.platforms
-            return detail.model_copy(
-                update={"platforms": [entry.model_copy(update={"platform": "xc7z020/linux-fpgamgr"})]}
-            )
+    def get_version(self, namespace, design, version):
+        detail = super().get_version(namespace, design, version)
+        [entry] = detail.platforms
+        return detail.model_copy(update={"platforms": [entry.model_copy(update={"platform": "xc7z020/linux-fpgamgr"})]})
 
-    _patch_all_rc(monkeypatch, _Client)
+
+def test_pull_rejects_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _patch_all_rc(monkeypatch, _OtherRuntimeClient)
 
     with pytest.raises(sdk_api.SDKError) as exc_info:
         sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/linux-fpgamgr", output=tmp_path, no_deps=True)
@@ -1660,6 +1677,17 @@ def test_pull_rejects_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyP
     assert exc_info.value.code == ExitKind.INVALID
     assert "is for test-ns/blink:1.0.0 (pynq), expected test-ns/blink:1.0.0 (linux-fpgamgr)" in str(exc_info.value)
     assert not (tmp_path / "manifest.yaml").exists()
+
+
+def test_no_verify_pulls_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _patch_all_rc(monkeypatch, _OtherRuntimeClient)
+
+    result = sdk_api.pull(
+        "test-ns/blink:1.0.0", platform="xc7z020/linux-fpgamgr", output=tmp_path, no_deps=True, verify_digests=False
+    )
+
+    assert result.platform == "xc7z020/linux-fpgamgr"
+    assert b"runtime: pynq" in (tmp_path / "manifest.yaml").read_bytes()
 
 
 class _ChangedManifestClient(_FakeRegistryClientWithDeps):

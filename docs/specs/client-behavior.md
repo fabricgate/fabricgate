@@ -196,7 +196,7 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 
 マニフェスト自体も、書き込む前に照合する（`client/puller.py` `_fetch_manifest`）:
 
-- root・依存・shell の各マニフェストの `design_ref` と `runtime` は、要求した ref と runtime（依存・shell ではサーバーが解決したもの）と一致しなければならない。署名検証の有無、opt-out の有無を問わない。`board` は照合しない（§10.2 と同じ理由）。
+- root・依存・shell の各マニフェストの `design_ref` と `runtime` は、要求した ref と runtime（依存・shell ではサーバーが解決したもの）と一致しなければならない。署名検証の有無を問わない。digest 検証を opt-out したときは照合しない（push は manifest の `design_ref` と公開する版の一致を検査してこなかったため、食い違う既存版がある）。`board` は照合しない（§10.2 と同じ理由）。
 - root マニフェストの SHA-256 は、選んだ platform の `digest` と一致しなければならない。digest 検証を opt-out したときは照合しない（index の digest を照合する前に公開された版では、古い digest が残っていることがあるため）。cache index の `digest` には、受け取ったマニフェストの値を記録する。
 
 ### 10.2 Attestation 検証（MAY、opt-in）
