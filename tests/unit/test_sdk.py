@@ -5070,11 +5070,12 @@ def test_pull_failure_keeps_the_previous_pull(tmp_path: Path) -> None:
     assert out / "manifest.yaml" in before and out / "deps/dep-ns/dep-design/0.1.0/dep.bit" in before
 
     class _Changed(_BadDepArtifactClient):
-        def get_platform_manifest_bytes(self, namespace, design, *args):
-            data = super().get_platform_manifest_bytes(namespace, design, *args)
-            return data + b"\ndescription: changed\n" if design == "blink" else data
+        def __init__(self) -> None:
+            super().__init__()
+            # Through manifest_bytes, so the registry's digest matches and the pull fails at the dependency.
+            self.manifest_bytes += b"\ndescription: changed\n"
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError, match="Digest mismatch for dependency artifact"):
         _pull(_Changed(), out)
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
 
