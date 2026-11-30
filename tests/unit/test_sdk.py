@@ -60,7 +60,7 @@ def _no_stored_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     resolution override this stub with their own ``monkeypatch.setattr`` (test
     bodies run after autouse fixtures, so their patch wins).
     """
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
     monkeypatch.delenv("FABRICGATE_TOKEN", raising=False)
 
 
@@ -141,7 +141,8 @@ class _FakeRegistryClient:
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        # The registry's digest of the manifest it serves; pull checks it (#203).
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -335,7 +336,7 @@ class _FakeGenericOnlyRegistryClient(_FakeRegistryClient):
                 "platforms": [
                     {
                         "platform": "generic-xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -1257,7 +1258,8 @@ class _FakeRegistryClientWithDeps:
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        # The registry's digest of the manifest it serves; pull checks it (#203).
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -1330,7 +1332,7 @@ class _FakeRegistryClientDeprecated(_FakeRegistryClientWithDeps):
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -1378,7 +1380,7 @@ class _FakeRegistryClientDepUnresolvable:
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -1521,7 +1523,7 @@ def test_pull_uses_stored_token_when_logged_in(
             super().__init__(*args, **kwargs)
 
     _patch_all_rc(monkeypatch, _CapturingClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _token_creds())
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: _token_creds())
 
     sdk_api.pull(
         "test-ns/blink:1.0.0",
@@ -1547,7 +1549,7 @@ def test_pull_without_stored_token_stays_anonymous(
             super().__init__(*args, **kwargs)
 
     _patch_all_rc(monkeypatch, _CapturingClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
 
     result = sdk_api.pull(
         "test-ns/blink:1.0.0",
@@ -1559,6 +1561,181 @@ def test_pull_without_stored_token_stays_anonymous(
 
     assert captured["token"] is None
     assert result.version == "1.0.0"
+
+
+def test_pull_does_not_send_the_token_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#203: pull works anonymously, and FABRICGATE_TOKEN is not tied to a registry, so pull does not send it."""
+    captured: dict[str, Any] = {}
+
+    class _CapturingClient(_FakeRegistryClientWithDeps):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            captured["token"] = kwargs.get("token")
+            super().__init__(*args, **kwargs)
+
+    _patch_all_rc(monkeypatch, _CapturingClient)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", _real_load_credentials)
+    monkeypatch.setattr(sdk_api.auth, "_try_keyring_load", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "_DEFAULT_CRED_PATH", tmp_path / "no-credentials.json")
+    monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_ci_key")
+
+    sdk_api.pull(
+        "test-ns/blink:1.0.0",
+        platform="xc7z020/pynq",
+        output=tmp_path / "out",
+        registry="https://mirror.example/api/v1",
+        no_deps=True,
+    )
+
+    assert captured["token"] is None
+
+
+def _with_manifest(attr: str, old: str, new: str) -> type:
+    """A deps fake whose manifest *attr* (root, dependency or shell) has *old* replaced by *new*."""
+
+    class _Client(_FakeRegistryClientWithDeps):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            setattr(self, attr, getattr(self, attr).replace(old.encode(), new.encode()))
+
+    return _Client
+
+
+_MISMATCHED_MANIFESTS = pytest.mark.parametrize(
+    ("attr", "old", "new", "message"),
+    [
+        (
+            "manifest_bytes",
+            "test-ns/blink:1.0.0",
+            "test-ns/blink:0.9.0",
+            "manifest test-ns/blink:1.0.0 is for test-ns/blink:0.9.0 (pynq), expected test-ns/blink:1.0.0 (pynq)",
+        ),
+        (
+            "dep_manifest_bytes",
+            "dep-ns/dep-design:0.1.0",
+            "evil-ns/dep-design:0.1.0",
+            "dependency manifest dep-ns/dep-design:0.1.0 is for evil-ns/dep-design:0.1.0",
+        ),
+        (
+            "shell_manifest_bytes",
+            "shell-ns/shell-design:2.0.0",
+            "shell-ns/shell-design:1.0.0",
+            "shell manifest shell-ns/shell-design:2.0.0 is for shell-ns/shell-design:1.0.0",
+        ),
+    ],
+    ids=["root-version", "dependency", "shell"],
+)
+
+
+@_MISMATCHED_MANIFESTS
+def test_pull_rejects_a_manifest_for_another_design_or_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, old: str, new: str, message: str
+) -> None:
+    """#203: checked without --verify-attestation too (exit 3, nothing written)."""
+    _patch_all_rc(monkeypatch, _with_manifest(attr, old, new))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path)
+
+    assert exc_info.value.code == ExitKind.INVALID
+    assert message in str(exc_info.value)
+    assert not any(p.suffix in (".bit", ".hwh") for p in tmp_path.rglob("*"))
+
+
+@_MISMATCHED_MANIFESTS
+def test_no_verify_pulls_a_manifest_for_another_design(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, old: str, new: str, message: str
+) -> None:
+    """--no-verify skips the design_ref / runtime check like the digest check: older versions may not match."""
+    _patch_all_rc(monkeypatch, _with_manifest(attr, old, new))
+
+    result = sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, verify_digests=False)
+
+    assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
+    assert result.shell == "shell-ns/shell-design:2.0.0"
+    assert (tmp_path / "design.bit").exists()
+    assert any(new.encode() in p.read_bytes() for p in tmp_path.rglob("manifest.yaml"))
+
+
+class _OtherRuntimeClient(_FakeRegistryClientWithDeps):
+    """The registry lists xc7z020/linux-fpgamgr but serves the pynq manifest for it."""
+
+    def get_version(self, namespace, design, version):
+        detail = super().get_version(namespace, design, version)
+        [entry] = detail.platforms
+        return detail.model_copy(update={"platforms": [entry.model_copy(update={"platform": "xc7z020/linux-fpgamgr"})]})
+
+
+def test_pull_rejects_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _patch_all_rc(monkeypatch, _OtherRuntimeClient)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/linux-fpgamgr", output=tmp_path, no_deps=True)
+
+    assert exc_info.value.code == ExitKind.INVALID
+    assert "is for test-ns/blink:1.0.0 (pynq), expected test-ns/blink:1.0.0 (linux-fpgamgr)" in str(exc_info.value)
+    assert not (tmp_path / "manifest.yaml").exists()
+
+
+def test_no_verify_pulls_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _patch_all_rc(monkeypatch, _OtherRuntimeClient)
+
+    result = sdk_api.pull(
+        "test-ns/blink:1.0.0", platform="xc7z020/linux-fpgamgr", output=tmp_path, no_deps=True, verify_digests=False
+    )
+
+    assert result.platform == "xc7z020/linux-fpgamgr"
+    assert b"runtime: pynq" in (tmp_path / "manifest.yaml").read_bytes()
+
+
+class _ChangedManifestClient(_FakeRegistryClientWithDeps):
+    """Serves a root manifest whose bytes differ from the ones the registry's digest is for."""
+
+    def get_platform_manifest_bytes(self, namespace, design, *args):
+        data = super().get_platform_manifest_bytes(namespace, design, *args)
+        return data + b"\n# changed after publishing\n" if design == "blink" else data
+
+
+def test_pull_rejects_a_manifest_that_does_not_match_the_registrys_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_all_rc(monkeypatch, _ChangedManifestClient)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.pull(
+            "test-ns/blink:1.0.0",
+            platform="xc7z020/pynq",
+            output=tmp_path / "out",
+            cache_dir=tmp_path / "cache",
+            no_deps=True,
+        )
+
+    assert exc_info.value.code == ExitKind.INVALID
+    assert "does not match the registry's digest" in str(exc_info.value)
+    assert not (tmp_path / "out" / "manifest.yaml").exists()
+    assert not (tmp_path / "cache" / "index.json").exists()
+
+
+def test_pull_records_the_digest_of_the_manifest_it_received(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """--no-verify skips the digest check, and the cache index records what was received, not the registry's claim."""
+    from fabricgate.client import cache
+
+    _patch_all_rc(monkeypatch, _ChangedManifestClient)
+
+    sdk_api.pull(
+        "test-ns/blink:1.0.0",
+        platform="xc7z020/pynq",
+        output=tmp_path / "out",
+        cache_dir=tmp_path / "cache",
+        no_deps=True,
+        verify_digests=False,
+    )
+
+    received = (tmp_path / "out" / "manifest.yaml").read_bytes()
+    [entry] = cache.load_index(tmp_path / "cache").entries
+    assert entry.digest == f"sha256:{hashlib.sha256(received).hexdigest()}"
 
 
 def test_pull_explicit_token_overrides_stored(
@@ -3936,7 +4113,7 @@ def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPa
             )
 
     _patch_all_rc(monkeypatch, _DeprecatedDetailClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
 
     result = sdk_api.pull(
         "test-ns/blink:1.0.0",
@@ -4921,11 +5098,12 @@ def test_pull_failure_keeps_the_previous_pull(tmp_path: Path) -> None:
     assert out / "manifest.yaml" in before and out / "deps/dep-ns/dep-design/0.1.0/dep.bit" in before
 
     class _Changed(_BadDepArtifactClient):
-        def get_platform_manifest_bytes(self, namespace, design, *args):
-            data = super().get_platform_manifest_bytes(namespace, design, *args)
-            return data + b"\ndescription: changed\n" if design == "blink" else data
+        def __init__(self) -> None:
+            super().__init__()
+            # Through manifest_bytes, so the registry's digest matches and the pull fails at the dependency.
+            self.manifest_bytes += b"\ndescription: changed\n"
 
-    with pytest.raises(IntegrityError):
+    with pytest.raises(IntegrityError, match="Digest mismatch for dependency artifact"):
         _pull(_Changed(), out)
     assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
 
@@ -5437,8 +5615,10 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
             "no signed manifest declares: dep-ns/dep-design:0.1.0 (zcu104/pynq)",
         ),
         (
+            # The served manifest is for pynq, so its own runtime check stops it first (#203).
             {"deps": (("dep-ns/dep-design", "0.1.0", "xc7z020/linux-fpgamgr"),)},
-            "no signed manifest declares: dep-ns/dep-design:0.1.0 (xc7z020/linux-fpgamgr)",
+            "dependency manifest dep-ns/dep-design:0.1.0 is for dep-ns/dep-design:0.1.0 (pynq), "
+            "expected dep-ns/dep-design:0.1.0 (linux-fpgamgr)",
         ),
         (
             {
@@ -5474,6 +5654,21 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
             },
             "no signed manifest declares: x-ns/x:1.0.0 (xc7z020/pynq), y-ns/y:1.0.0 (xc7z020/pynq)",
         ),
+        (
+            # Diamond: the root's declaration accepts sub for the root's platform, but the dependency
+            # the root declares needs sub for another platform (#203).
+            {
+                "root_yaml": _DeclaredClient.root_yaml.replace(
+                    "version: ^0.1.0", "version: ^0.1.0\n  - name: sub-ns/sub\n    version: ^1.0.0"
+                ),
+                "deps": (("sub-ns/sub", "1.4.0"), ("dep-ns/dep-design", "0.1.0")),
+                "declares": {
+                    "dep-ns/dep-design:0.1.0": "\ndependencies:\n  - name: sub-ns/sub\n    version: ~1.4.0"
+                    "\n    platform: zcu104/pynq"
+                },
+            },
+            "needs sub-ns/sub ~1.4.0 for zcu104/pynq, but the registry returned it for xc7z020/pynq",
+        ),
     ],
     ids=[
         "other-shell",
@@ -5489,6 +5684,7 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
         "duplicate-name",
         "transitive-constraint",
         "cycle",
+        "diamond-platform",
     ],
 )
 def test_pull_attested_rejects_what_the_signed_manifests_do_not_declare(
@@ -5542,7 +5738,7 @@ def test_pull_without_attestation_still_trusts_the_registry(monkeypatch: pytest.
 
 def test_pull_verify_attestation_cosign_not_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_all_rc(monkeypatch, _FakeAttestedClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
     monkeypatch.setattr(_puller_mod.shutil, "which", lambda _: None)
 
     with pytest.raises(sdk_api.SDKError, match="cosign is not installed") as exc_info:

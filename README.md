@@ -49,7 +49,7 @@ openFPGALoader -b tangnano9k hello-1.0.0/hello.fs
 
 ### Publishing from CI
 
-Create an API key once with an interactive login, then hand it to CI in `FABRICGATE_TOKEN`. When the variable is set (and not empty), the commands that use credentials (`push`, `yank`, `list --remote`, `quota` and so on) send it instead of the credentials `fabricgate login` stored, and it never shows up in logs, `--json` output or error messages. `search`, `info`, `stats`, `diff`, `watch` and `license-check` use no credentials.
+Create an API key once with an interactive login, then hand it to CI in `FABRICGATE_TOKEN`. When the variable is set (and not empty), the commands that use credentials (`push`, `yank`, `list --remote`, `quota` and so on) send it instead of the credentials `fabricgate login` stored, and it never shows up in logs, `--json` output or error messages. `search`, `info`, `stats`, `diff`, `watch` and `license-check` use no credentials. `pull` does not send the variable; it sends only the credentials `fabricgate login` stored for that registry, if any.
 
 ```sh
 fabricgate login

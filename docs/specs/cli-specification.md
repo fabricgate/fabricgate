@@ -76,7 +76,7 @@ fabricgate pull <design-ref> [--platform <board_id/runtime>] [--output <dir>] [-
 **Options:**
 - `--platform`: Target platform (format: `board_id/runtime`). If omitted, uses `FG_PLATFORM` env var. If neither is set and multiple platforms exist, shows selection prompt. Resolution is two-stage: exact match first; on miss, if `board_id` is a Board DB-registered real board (not `generic-*`), falls back to `generic-{device_family}/{runtime}` (family fallback, see below).
 - `--output`: Output directory (default: `./<design>-<version>/`)
-- `--verify`: Verify all artifact checksums after download (default: true)
+- `--verify`: Verify all artifact checksums after download (default: true). `--no-verify` also skips checking each manifest's `design_ref` / `runtime` against the request and the root manifest against the registry's `digest`
 - `--verify-attestation`: 各マニフェスト（ルート・依存・shell）の cosign 署名を検証する（cosign CLI が必要）。マニフェストの `attestation.bundle` を取得し、`cosign verify-blob --bundle <bundle> <署名者> -- manifest.yaml` で検証してからアーティファクトをダウンロードする。アーティファクトはマニフェストの sha256 で検証されるため、マニフェストの署名でプラットフォーム全体が保証される。`attestation` を宣言していないマニフェスト、および `design_ref` / `runtime` が要求と一致しないマニフェストは失敗とする。依存と shell は、署名済みマニフェストの宣言とも照合する: shell はルートの `shell_dependency` と名前・バージョンが一致し、固定された sha256 のアーティファクトを持たねばならない。依存は、ルートから宣言をたどって届くマニフェスト(ルートと、受け入れた依存)が宣言し、その制約と platform(省略時はルートの platform)を満たすものだけを受け入れ、同じ design が複数返されたら失敗とし、宣言された必須の依存が欠けていても失敗とする(いずれも exit 3、アーティファクトは 1 つも書かない)。`--deps-only` でもルートマニフェストを取得して署名を検証する(ルートは書き出さない)。下の署名者指定（鍵、または証明書 ID と OIDC issuer の組）が必須。`--no-verify` とは併用できない（exit 3）
 - `--attestation-key`: マニフェストの署名に使われた公開鍵（ファイルパスまたは KMS URI）。cosign の `--key` に渡す
 - `--certificate-identity` / `--certificate-oidc-issuer`: keyless 署名の署名者 ID と OIDC issuer。2 つとも指定する。`--attestation-key` とは併用できない。これら 3 つを `--verify-attestation` なしで指定すると exit 3
@@ -887,6 +887,7 @@ fabricgate push ./my-design/ --token fgk_Abc123...
 > `~/.fabricgate/credentials.json` に保存した資格情報より優先して `Authorization: Bearer` に使う
 > （空文字は未設定と同じ扱い）。値はログ・`--json` 出力・エラーメッセージに出さない。
 > `search` / `info` / `stats` / `diff` / `watch` / `license-check` は資格情報を使わない。
+> `pull` はこの変数を送らず、その registry 用に `fabricgate login` で保存した資格情報があればそれだけを送る。
 >
 > キーのスコープは CLI からは分からないため、`list --remote` / `quota` で `--namespace` を省略すると
 > namespace を決められず失敗する（exit 1）。`--namespace` を指定する。

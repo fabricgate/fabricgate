@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -330,6 +332,18 @@ class TestAuth:
         loaded = load_credentials("https://r.example.com")
         assert loaded is not None
         assert loaded.token == "fgk_from_env"
+
+    def test_token_env_is_skipped_when_not_included(
+        self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """include_env=False: only what was stored for this registry (pull, #203)."""
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred(), p)
+        monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_from_env")
+        loaded = load_credentials("https://r.example.com", p, include_env=False)
+        assert loaded is not None
+        assert loaded.token == "tok-abc"
+        assert load_credentials("https://other.example.com", p, include_env=False) is None
 
     def test_empty_token_env_falls_back_to_stored(
         self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
@@ -1368,3 +1382,102 @@ def test_npq_cannot_be_published_by_url(tmp_path: Path) -> None:
     _write_nanopynq_project(tmp_path, _npq())
     with pytest.raises(PublishError, match="cannot be published by URL"):
         _collect(tmp_path, artifact_urls={"base.npq": "https://example.com/base.npq"})
+
+
+# ---------------------------------------------------------------------------
+# Concurrent cache writes (#203)
+# ---------------------------------------------------------------------------
+
+
+def _replace_waiting_for(monkeypatch: pytest.MonkeyPatch, target: Path, parties: int):
+    """Make os.replace onto *target* wait until *parties* threads have each written their temp file."""
+    import os
+    import threading
+
+    barrier = threading.Barrier(parties)
+    real_replace = os.replace
+
+    def _replace(src, dst) -> None:
+        if Path(dst) == target:
+            barrier.wait(timeout=5)
+        real_replace(src, dst)
+
+    monkeypatch.setattr(os, "replace", _replace)
+
+
+def _run_threads(target, args_list: list[tuple[Any, ...]]) -> list[BaseException]:
+    import threading
+
+    errors: list[BaseException] = []
+
+    def _run(*args: Any) -> None:
+        try:
+            target(*args)
+        except BaseException as exc:
+            errors.append(exc)
+
+    threads = [threading.Thread(target=_run, args=args) for args in args_list]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(timeout=10)
+    return errors
+
+
+def test_concurrent_save_index_calls_do_not_share_a_temp_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _replace_waiting_for(monkeypatch, tmp_path / "index.json", parties=2)
+
+    errors = _run_threads(cache.save_index, [(CacheIndex(), tmp_path), (CacheIndex(), tmp_path)])
+
+    assert errors == []
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["index.json"]
+
+
+def test_concurrent_put_blob_calls_do_not_share_a_temp_file(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    sha = hashlib.sha256(b"bits").hexdigest()
+    _replace_waiting_for(monkeypatch, tmp_path / "blobs" / "sha256" / sha, parties=2)
+
+    errors = _run_threads(cache.put_blob, [(tmp_path, b"bits"), (tmp_path, b"bits")])
+
+    assert errors == []
+    assert "could not write cache blob" not in caplog.text
+    assert cache.get_blob(tmp_path, sha) == b"bits"
+    assert sorted(p.name for p in (tmp_path / "blobs" / "sha256").iterdir()) == [sha]
+
+
+def test_concurrent_stores_keep_every_entry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each store reads, changes and writes the index; without a lock, one would drop another's entry."""
+    import time
+
+    real_load = cache.load_index
+
+    def _slow_load(cache_dir: Path | None = None) -> CacheIndex:
+        index = real_load(cache_dir)
+        time.sleep(0.02)  # widen the window between reading and writing the index
+        return index
+
+    monkeypatch.setattr(cache, "load_index", _slow_load)
+    art_dir = tmp_path / "data"
+    art_dir.mkdir()
+    names = [f"a/d{i}" for i in range(8)]
+
+    errors = _run_threads(cache.store, [(name, "1.0.0", "b/r", _FAKE_DIGEST, art_dir, tmp_path) for name in names])
+
+    assert errors == []
+    assert sorted(e.name for e in real_load(tmp_path).entries) == names
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_cache_files_follow_the_umask(tmp_path: Path) -> None:
+    """A cache shared through group permissions stays readable: temp files are not created 0600."""
+    old = os.umask(0o002)
+    try:
+        cache.save_index(CacheIndex(), tmp_path)
+        cache.put_blob(tmp_path, b"bits")
+    finally:
+        os.umask(old)
+    blob = tmp_path / "blobs" / "sha256" / hashlib.sha256(b"bits").hexdigest()
+    assert (tmp_path / "index.json").stat().st_mode & 0o777 == 0o664
+    assert blob.stat().st_mode & 0o777 == 0o664
