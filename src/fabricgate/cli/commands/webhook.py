@@ -7,6 +7,7 @@ import json
 import click
 
 from fabricgate.cli.exit_codes import sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.sdk import api as sdk_api
 
 
@@ -48,12 +49,12 @@ def webhook_create_cmd(
         click.echo(json.dumps(result.model_dump(mode="json"), indent=2))
     else:
         click.echo(f"  ID:     {result.id}")
-        click.echo(f"  URL:    {result.url}")
-        click.echo(f"  Events: {', '.join(result.events)}")
+        click.echo(f"  URL:    {sanitize(result.url)}")
+        click.echo(f"  Events: {sanitize(', '.join(result.events))}")
         if result.design:
-            click.echo(f"  Design: {result.design}")
-        click.echo(f"  Status: {result.status}")
-        click.echo(f"\n  Secret: {result.secret}\n")
+            click.echo(f"  Design: {sanitize(result.design)}")
+        click.echo(f"  Status: {sanitize(result.status)}")
+        click.echo(f"\n  Secret: {sanitize(result.secret)}\n")
         click.echo(
             "  \u26a0  This secret is shown only once. Store it in a safe place.",
             err=True,
@@ -78,7 +79,8 @@ def webhook_list_cmd(obj: dict[str, object], namespace: str) -> None:
         click.echo(f"{'ID':<5} {'URL':<40} {'EVENTS':<30} {'STATUS':<10} {'LAST DELIVERED'}")
         for w in webhooks:
             last = str(w.last_delivered_at) if w.last_delivered_at else "(never)"
-            click.echo(f"{w.id:<5} {w.url:<40} {', '.join(w.events):<30} {w.status:<10} {last}")
+            events = sanitize(", ".join(w.events))
+            click.echo(f"{w.id:<5} {sanitize(w.url):<40} {events:<30} {sanitize(w.status):<10} {last}")
 
 
 @webhook_group.command(name="delete")
@@ -154,4 +156,6 @@ def webhook_deliveries_cmd(
             return
         click.echo(f"{'ID':<20} {'EVENT':<30} {'STATUS':<8} {'DURATION':<10} {'DELIVERED AT'}")
         for d in deliveries:
-            click.echo(f"{d.id:<20} {d.event:<30} {d.status_code:<8} {d.duration_ms:<10} {d.delivered_at}")
+            click.echo(
+                f"{sanitize(d.id):<20} {sanitize(d.event):<30} {d.status_code:<8} {d.duration_ms:<10} {d.delivered_at}"
+            )

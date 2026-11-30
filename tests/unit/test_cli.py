@@ -3778,6 +3778,11 @@ def _evil_outputs() -> list[tuple[str, str, object, list[str]]]:
         checked_platform="a/pynq",
     )
     req = LicenseCheckToolReq(tool=_EVIL, min_version=_EVIL, edition=_EVIL, note=_EVIL)
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    yanked = YankResult.model_construct(name=_EVIL, version=_EVIL, yanked=True, yanked_reason=_EVIL)
+    deprecated = DeprecateResult.model_construct(
+        name=_EVIL, version=_EVIL, deprecated=True, deprecation_message=_EVIL, successor=_EVIL
+    )
     return [
         (
             "info.sdk_api.info",
@@ -3885,6 +3890,94 @@ def _evil_outputs() -> list[tuple[str, str, object, list[str]]]:
             ),
             ["license-check", "ns/x:1.0.0", "--tool", "vivado"],
         ),
+        (
+            "token.sdk_api.token_create",
+            "token create",
+            TokenCreateResult.model_construct(id=1, name=_EVIL, key=_EVIL, scopes=[_EVIL], expires_at=None),
+            ["token", "create", "--name", "x"],
+        ),
+        (
+            "token.sdk_api.token_list",
+            "token list",
+            [TokenInfo.model_construct(id=1, name=_EVIL, scopes=[_EVIL], created_at=when)],
+            ["token", "list"],
+        ),
+        (
+            "webhook.sdk_api.webhook_create",
+            "webhook create",
+            WebhookCreateResult.model_construct(
+                id=1, url=_EVIL, events=[_EVIL], design=_EVIL, secret=_EVIL, status=_EVIL, created_at=when
+            ),
+            ["webhook", "create", "--namespace", "ns", "--url", "https://example.com/h", "--events", "x"],
+        ),
+        (
+            "webhook.sdk_api.webhook_list",
+            "webhook list",
+            [WebhookItem.model_construct(id=1, url=_EVIL, events=[_EVIL], status=_EVIL, created_at=when)],
+            ["webhook", "list", "--namespace", "ns"],
+        ),
+        (
+            "webhook.sdk_api.webhook_deliveries",
+            "webhook deliveries",
+            [
+                WebhookDeliveryItem.model_construct(
+                    id=_EVIL, event=_EVIL, status_code=200, duration_ms=5, delivered_at=when
+                )
+            ],
+            ["webhook", "deliveries", "1", "--namespace", "ns"],
+        ),
+        (
+            "quota.sdk_api.quota",
+            "quota",
+            QuotaResponse.model_construct(
+                namespace=_EVIL,
+                storage=QuotaStorageInfo(used_bytes=1, limit_bytes=2, used_percent=50.0),
+                versions_per_design=QuotaVersionsInfo(limit=1),
+                designs=QuotaDesignsInfo(used=0, limit=1),
+                file_size_limit_bytes=1,
+            ),
+            ["quota"],
+        ),
+        (
+            "stats.sdk_api.stats",
+            "stats --namespace",
+            NamespaceStatsInfo.model_construct(
+                namespace=_EVIL,
+                total_downloads=1,
+                top_designs=[StatsTopDesign.model_construct(name=_EVIL, total_downloads=1)],
+                last_7d=1,
+                last_30d=1,
+            ),
+            ["stats", "--namespace", "ns"],
+        ),
+        (
+            "stats.sdk_api.stats",
+            "stats design",
+            DesignStatsInfo.model_construct(
+                name=_EVIL,
+                version=_EVIL,
+                total_downloads=1,
+                period=_EVIL,
+                series=[StatsSeriesItem.model_construct(date=_EVIL, downloads=1)],
+                last_7d=None,
+                last_30d=None,
+            ),
+            ["stats", "ns/x"],
+        ),
+        ("yank.sdk_api.yank", "yank one", [yanked], ["yank", "ns/x", "1.0.0", "--reason", _EVIL]),
+        ("yank.sdk_api.yank", "yank many", [yanked, yanked], ["yank", "ns/x", "--reason", _EVIL]),
+        (
+            "deprecate.sdk_api.deprecate",
+            "deprecate one",
+            [deprecated],
+            ["deprecate", "--message", _EVIL, "--successor", _EVIL, "ns/x", "1.0.0"],
+        ),
+        (
+            "deprecate.sdk_api.deprecate",
+            "deprecate many",
+            [deprecated, deprecated],
+            ["deprecate", "--message", _EVIL, "--successor", _EVIL, "ns/x"],
+        ),
     ]
 
 
@@ -3898,8 +3991,27 @@ def test_registry_text_reaches_the_terminal_without_control_characters(
     monkeypatch.setattr(f"fabricgate.cli.commands.{target}", lambda *_a, **_kw: value)
     result = CliRunner().invoke(main, args)
     printed = result.stdout + result.stderr
+    # A crash part way through would print only the fields before it; a deliberate exit code is fine.
+    assert result.exception is None or isinstance(result.exception, SystemExit), (label, result.exception)
     assert "evil?" in printed, (label, printed)
     assert not any(c in printed for c in _CONTROLS), (label, printed)
+
+
+def test_push_text_reaches_the_terminal_without_control_characters(monkeypatch, tmp_path) -> None:
+    pushed = PushResult.model_construct(
+        name=_EVIL,
+        version=_EVIL,
+        platforms=[],
+        published_at=datetime(2026, 1, 1, tzinfo=UTC),
+        quota_warning=_EVIL,
+        sha_warning=_EVIL,
+    )
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **_kw: pushed)
+    result = CliRunner().invoke(main, ["push", str(tmp_path)])
+    printed = result.stdout + result.stderr
+    assert result.exit_code == 0, printed
+    assert "Published: evil?" in result.stdout
+    assert not any(c in printed for c in _CONTROLS), printed
 
 
 def test_error_messages_reach_the_terminal_without_control_characters(monkeypatch) -> None:
