@@ -454,6 +454,22 @@ class _FakeLoginRegistryClient:
         )
 
 
+@pytest.fixture()
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """``time.sleep`` advances ``time.monotonic`` instead of waiting; returns the sleeps."""
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(_sdk_auth_mod.time, "sleep", _sleep)
+    monkeypatch.setattr(_sdk_auth_mod.time, "monotonic", lambda: now[0])
+    return sleeps
+
+
+@pytest.mark.usefixtures("fake_clock")
 def test_login_device_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
     # Override save_credentials to write to temp path instead of real keyring
@@ -474,6 +490,7 @@ def test_login_device_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     assert codes[0] == ("https://example.com/device", "ABCD-EFGH")
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_saves_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
 
@@ -523,6 +540,7 @@ class _AuthDeclinedClient(_FakeLoginRegistryClient):
         )
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_slow_down_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """SLOW_DOWN → intervalが増加しリトライが成功する。"""
     _patch_all_rc(monkeypatch, _SlowDownThenSucceedClient)
@@ -532,6 +550,7 @@ def test_login_slow_down_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.registry == "https://example.com/api/v1"
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_auth_declined_raises_sdk_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """非AUTHORIZATION_PENDINGエラーでSDKErrorが発生する。"""
     _patch_all_rc(monkeypatch, _AuthDeclinedClient)
@@ -637,6 +656,126 @@ def test_login_slow_down_still_adds_five_seconds(monkeypatch: pytest.MonkeyPatch
     assert sleeps == [5, 10, 10]
 
 
+class _DeviceFieldsClient(_FakeLoginRegistryClient):
+    """Device response with the test's fields; then pending (or *pending_code*) until *approve_after* polls."""
+
+    device: ClassVar[dict[str, Any]] = {}
+    pending_code: ClassVar[str] = "AUTHORIZATION_PENDING"
+    approve_after: ClassVar[int | None] = 2
+
+    def device_authorization(self) -> dict[str, Any]:
+        return {"device_code": "D", "user_code": "U", "verification_uri": "https://x/d", **type(self).device}
+
+    def token_exchange(self, **_kwargs: str) -> LoginResponse:
+        from fabricgate.client.registry_client import RegistryError
+        from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+
+        self._poll_count += 1
+        if type(self).approve_after is None or self._poll_count < type(self).approve_after:
+            raise RegistryError(400, ErrorResponse(error=ErrorDetail(code=type(self).pending_code, message="")))
+        return LoginResponse(token="tok", expires_at=datetime(2026, 12, 31, tzinfo=UTC), scopes=[])
+
+
+def _device_client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pending_code: str = "AUTHORIZATION_PENDING",
+    approve_after: int | None = 2,
+    **device: Any,
+) -> None:
+    client = type(
+        "_C", (_DeviceFieldsClient,), {"device": device, "pending_code": pending_code, "approve_after": approve_after}
+    )
+    _patch_all_rc(monkeypatch, client)
+    monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda cred, path=None: None)
+
+
+@pytest.mark.parametrize("pending_code", ["AUTHORIZATION_PENDING", "SLOW_DOWN"])
+def test_login_stops_polling_when_the_device_code_expires(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], pending_code: str
+) -> None:
+    """A registry that never answers expired_token cannot keep the login polling past expires_in (#205)."""
+    _device_client(monkeypatch, pending_code=pending_code, approve_after=None, interval=5, expires_in=60)
+
+    with pytest.raises(sdk_api.SDKError, match="device code expired") as exc_info:
+        sdk_api.login(registry="https://example.com/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+    assert fake_clock
+    assert sum(fake_clock) <= 60
+
+
+@pytest.mark.parametrize(
+    ("fields", "shown"),
+    [
+        ({"verification_uri_complete": None}, "https://x/d"),
+        ({"verification_uri_complete": ""}, "https://x/d"),
+        ({"verification_uri_complete": 42}, "https://x/d"),
+        ({"verification_uri_complete": "javascript:alert(1)"}, "https://x/d"),
+        ({"verification_uri_complete": "https://x/d?user_code=U"}, "https://x/d?user_code=U"),
+        ({"verification_uri": "http://x/d"}, "http://x/d"),
+        ({"verification_uri_complete": "https://[x"}, "https://x/d"),  # urlparse raises ValueError
+    ],
+)
+@pytest.mark.usefixtures("fake_clock")
+def test_login_shows_a_usable_verification_uri(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], shown: str
+) -> None:
+    """A null or non-http(s) verification_uri_complete falls back to verification_uri, not "None" (#205)."""
+    _device_client(monkeypatch, **fields)
+    codes: list[tuple[str, str]] = []
+    sdk_api.login(registry="https://example.com/api/v1", on_user_code=lambda uri, code: codes.append((uri, code)))
+    assert codes == [(shown, "U")]
+
+
+@pytest.mark.parametrize(
+    "uri", ["file:///etc/passwd", "javascript:alert(1)", "example.com/device", "https://", "https://[x"]
+)
+def test_login_refuses_a_verification_uri_that_is_not_http(monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
+    _device_client(monkeypatch, verification_uri=uri)
+    codes: list[tuple[str, str]] = []
+
+    with pytest.raises(sdk_api.SDKError, match="verification URI") as exc_info:
+        sdk_api.login(registry="https://example.com/api/v1", on_user_code=lambda u, c: codes.append((u, c)))
+    assert exc_info.value.code == ExitKind.INVALID
+    assert codes == []
+
+
+@pytest.mark.parametrize(
+    "value", [None, "soon", "", [], 0, -3, float("nan"), float("inf"), pytest.param(10**400, id="huge-int"), True]
+)
+def test_login_ignores_an_unusable_interval(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], value: Any
+) -> None:
+    """A non-numeric, non-positive or non-finite interval means the default, not a crash or a busy loop (#205)."""
+    _device_client(monkeypatch, interval=value)
+    sdk_api.login(registry="https://example.com/api/v1")
+    assert fake_clock == [5.0, 5.0]
+
+
+@pytest.mark.parametrize(("interval", "poll_interval"), [(0.01, 5.0), (None, 0.0), (None, -1.0)])
+def test_login_polls_at_most_once_a_second(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], interval: float | None, poll_interval: float
+) -> None:
+    fields = {} if interval is None else {"interval": interval}
+    _device_client(monkeypatch, **fields)
+    sdk_api.login(registry="https://example.com/api/v1", poll_interval=poll_interval)
+    assert fake_clock == [1.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    "value", [None, "soon", 0, -3, float("nan"), float("inf"), pytest.param(10**400, id="huge-int")]
+)
+def test_login_ignores_an_unusable_expires_in(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], value: Any
+) -> None:
+    """An unusable expires_in is treated as missing (1800 s), not a TypeError or an endless poll (#205)."""
+    _device_client(monkeypatch, approve_after=None, interval=5, expires_in=value)
+
+    with pytest.raises(sdk_api.SDKError, match="device code expired"):
+        sdk_api.login(registry="https://example.com/api/v1")
+    assert 1790 <= sum(fake_clock) <= 1800
+
+
 def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     """Real client over HTTP: raw OAuth pending, enveloped pending, then an OAuth token body."""
     import httpx2
@@ -688,6 +827,7 @@ def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyP
     assert (cred.expires_at - before).total_seconds() >= 86400
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_keyring_storage_label(monkeypatch: pytest.MonkeyPatch) -> None:
     """キーリングに保存した場合、storage labelに 'keychain' が含まれる。"""
     _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
@@ -697,6 +837,7 @@ def test_login_keyring_storage_label(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "keychain" in result.storage.lower()
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_storage_label_follows_actual_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """keyring が import できても、ファイルに保存したならファイルと表示する。"""
     import sys
@@ -1071,6 +1212,37 @@ def test_push_namespace_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     sdk_api.push(tmp_path, namespace="override-ns", token="tok")
     assert captured["namespace"] == "override-ns"
     assert captured["design"] == "blink"
+
+
+class _NoPublishClient(_FakePushRegistryClient):
+    def create_artifact_uploads(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("an invalid override must be refused before any request")
+
+    def publish_version(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("an invalid override must be refused before any request")
+
+
+@pytest.mark.parametrize("namespace", ["", ".", "..", "Bad-NS", "a/b", "ns?x"])
+def test_push_refuses_an_invalid_namespace_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, namespace: str
+) -> None:
+    """An override that is not a namespace is an input error (exit 3), not a ValueError traceback (#205)."""
+    _write_push_project(tmp_path)
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match="Invalid namespace") as exc_info:
+        sdk_api.push(tmp_path, namespace=namespace, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize("board", ["", "..", "Generic-XCZU7EV", "generic/x", "generic-xczu7ev/pynq"])
+def test_push_refuses_an_invalid_board_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, board: str) -> None:
+    _write_push_project_custom_board(tmp_path)
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match="Invalid board override") as exc_info:
+        sdk_api.push(tmp_path, board_override=board, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
 
 
 def test_push_unauthenticated_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -3560,6 +3732,62 @@ def test_list_remote_pages_through_all_results(monkeypatch: pytest.MonkeyPatch) 
     assert len(result) == 101
     assert result[-1].name == "alice/last"
     assert [c["page"] for c in _ListRemoteFakeClient.calls[1:]] == [1, 2]
+
+
+def test_list_remote_lists_a_design_once_when_pages_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A publish between two requests shifts a design onto the next page too; it is listed once (#205)."""
+    _ListRemoteFakeClient.calls = []
+    _ListRemoteFakeClient.pages = [
+        [_design_summary("alice/a"), _design_summary("alice/b")],
+        [_design_summary("alice/b"), _design_summary("alice/c")],
+    ]
+    _patch_all_rc(monkeypatch, _ListRemoteFakeClient)
+
+    result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
+
+    assert [d.name for d in result] == ["alice/a", "alice/b", "alice/c"]
+
+
+def test_list_remote_stops_when_the_registry_ignores_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that serves page 1 for every page number must not be asked forever (#205)."""
+
+    class _SamePage(_ListRemoteFakeClient):
+        def search_designs(self, **kwargs: Any) -> SearchResponse:
+            response = super().search_designs(**{**kwargs, "page": 1})
+            return response.model_copy(update={"total": 250})
+
+    _SamePage.calls = []
+    _SamePage.pages = [[_design_summary(f"alice/d{i}") for i in range(100)]]
+    _patch_all_rc(monkeypatch, _SamePage)
+
+    result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
+
+    assert len(result) == 100
+    assert len(_SamePage.calls) == 1 + 2  # __init__, then pages 1 and 2
+
+
+def test_list_remote_stops_at_the_page_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that keeps making up new designs is still asked a bounded number of times (#205)."""
+
+    class _Endless(_ListRemoteFakeClient):
+        def search_designs(self, **kwargs: Any) -> SearchResponse:
+            type(self).calls.append(kwargs)
+            body = {
+                "designs": [_design_summary(f"alice/p{kwargs['page']}")],
+                "total": 10**9,
+                "page": kwargs["page"],
+                "per_page": kwargs["per_page"],
+            }
+            return SearchResponse.model_validate_json(json.dumps(body))
+
+    _Endless.calls = []
+    monkeypatch.setattr(importlib.import_module("fabricgate.sdk.designs.search"), "_LIST_MAX_PAGES", 5)
+    _patch_all_rc(monkeypatch, _Endless)
+
+    result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
+
+    assert [d.name for d in result] == [f"alice/p{i}" for i in range(1, 6)]
+    assert [c["page"] for c in _Endless.calls[1:]] == [1, 2, 3, 4, 5]
 
 
 def test_list_remote_default_namespace_from_scopes_and_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -6288,6 +6516,45 @@ def test_search_stops_at_a_short_page_before_total(monkeypatch: pytest.MonkeyPat
     results = sdk_api.search("x", limit=250)
     assert len(results) == 90
     assert _ShortPages.calls == [(1, 100)]
+
+
+def test_search_lists_a_design_once_when_pages_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A design pushed onto the next page by a new publish is listed once, and the limit is still filled (#205)."""
+
+    class _Shifted(_PagedSearchClient):
+        total = 300
+        calls: ClassVar[list[tuple[int, int]]] = []
+
+        def search_designs(self, *, page: int = 1, per_page: int = 20, **kw):
+            # Every page after the first starts with the last design of the page before.
+            response = super().search_designs(page=page, per_page=per_page, **kw)
+            if page > 1:
+                previous = super().search_designs(page=page - 1, per_page=per_page, **kw)
+                type(self).calls.pop()
+                return response.model_copy(update={"designs": [previous.designs[-1], *response.designs[:-1]]})
+            return response
+
+    _patch_all_rc(monkeypatch, _Shifted)
+    results = sdk_api.search("x", limit=150)
+    names = [r.name for r in results]
+    assert len(names) == len(set(names)) == 150
+    assert _Shifted.calls == [(1, 100), (2, 100)]
+
+
+def test_search_stops_when_the_registry_ignores_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that serves page 1 for every page number ends the search instead of looping (#205)."""
+
+    class _SamePage(_PagedSearchClient):
+        total = 300
+        calls: ClassVar[list[tuple[int, int]]] = []
+
+        def search_designs(self, *, page: int = 1, per_page: int = 20, **kw):
+            return super().search_designs(page=1, per_page=per_page, **kw)
+
+    _patch_all_rc(monkeypatch, _SamePage)
+    results = sdk_api.search("x", limit=250)
+    assert len(results) == 100
+    assert _SamePage.calls == [(1, 100), (1, 100)]
 
 
 _NPQ_FS = b"gowin-fs-bitstream"

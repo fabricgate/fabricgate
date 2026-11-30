@@ -272,6 +272,47 @@ class TestAuth:
         assert load_credentials("https://a.example.com", p) is not None
         assert load_credentials("https://b.example.com", p) is not None
 
+    @pytest.mark.parametrize(
+        ("saved_as", "used_as"),
+        [
+            ("https://r.example.com/api/v1/", "https://r.example.com/api/v1"),
+            ("https://r.example.com/api/v1", "https://r.example.com/api/v1/"),
+        ],
+    )
+    def test_trailing_slash_names_the_same_registry(
+        self, tmp_path: Path, file_credentials: None, saved_as: str, used_as: str
+    ) -> None:
+        """#205: a trailing "/" on --registry must not miss the stored login or leave it behind on logout."""
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred(saved_as), p)
+        loaded = load_credentials(used_as, p)
+        assert loaded is not None
+        assert loaded.token == "tok-abc"
+        delete_credentials(used_as, p)
+        assert json.loads(p.read_text()) == {}
+
+    def test_entry_saved_with_a_trailing_slash_before_205_is_found_and_deleted(
+        self, tmp_path: Path, file_credentials: None
+    ) -> None:
+        p = tmp_path / "creds.json"
+        legacy = self._cred("https://r.example.com/")
+        p.write_text(json.dumps({"https://r.example.com/": legacy.model_dump(mode="json")}))
+
+        loaded = load_credentials("https://r.example.com", p)
+        assert loaded is not None
+        assert loaded.token == "tok-abc"
+        delete_credentials("https://r.example.com", p)
+        assert json.loads(p.read_text()) == {}
+
+    def test_saving_replaces_an_entry_saved_with_a_trailing_slash(self, tmp_path: Path, file_credentials: None) -> None:
+        p = tmp_path / "creds.json"
+        p.write_text(
+            json.dumps({"https://r.example.com/": self._cred("https://r.example.com/").model_dump(mode="json")})
+        )
+
+        save_credentials(self._cred("https://r.example.com"), p)
+        assert list(json.loads(p.read_text())) == ["https://r.example.com"]
+
     def test_keyring_load_success(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """keyring.get_password が認証情報を返すとき、ファイルを読まずに返す。"""
         cred = self._cred()
@@ -286,13 +327,16 @@ class TestAuth:
     def test_keyring_save_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """keyring.set_password が成功するとき True を返す (ファイル書き込みなし)。"""
         saved: list[str] = []
+        deleted: list[str] = []
 
         import keyring as _keyring_module
 
-        monkeypatch.setattr(_keyring_module, "set_password", lambda _svc, _reg, _val: saved.append(_val))
-        cred = self._cred()
-        assert save_credentials(cred, tmp_path / "creds.json") == "keyring"
-        assert len(saved) == 1
+        monkeypatch.setattr(_keyring_module, "set_password", lambda _svc, _reg, _val: saved.append(_reg))
+        monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(_reg))
+        assert save_credentials(self._cred("https://r.example.com/"), tmp_path / "creds.json") == "keyring"
+        # #205: stored without the trailing "/", and an entry an earlier version saved with it is removed.
+        assert saved == ["https://r.example.com"]
+        assert deleted == ["https://r.example.com/"]
 
     def test_keyring_delete_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """keyring.delete_password が成功するとき True を返す (ファイル読み込みなし)。"""
@@ -302,7 +346,8 @@ class TestAuth:
 
         monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(_reg))
         delete_credentials("https://r.example.com", tmp_path / "creds.json")
-        assert len(deleted) == 1
+        # #205: an entry saved under the URL with a trailing "/" before it was normalized goes too.
+        assert deleted == ["https://r.example.com", "https://r.example.com/"]
 
     def test_token_env_wins_over_stored(
         self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch

@@ -1628,6 +1628,21 @@ def test_token_list_shows_revoked_and_expired_status(monkeypatch) -> None:
     assert " expired " in lines["old"]
 
 
+def test_token_list_reads_an_expiry_without_offset_as_utc(monkeypatch) -> None:
+    """#205: a registry timestamp without an offset must not crash the comparison with now (TypeError)."""
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    items = [
+        TokenInfo(id=1, name="old", scopes=["public:read"], created_at=created, expires_at=datetime(2026, 1, 2)),
+        TokenInfo(id=2, name="live", scopes=["public:read"], created_at=created, expires_at=datetime(2999, 1, 1)),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.token.sdk_api.token_list", lambda **_kwargs: items)
+    result = CliRunner().invoke(main, ["token", "list"])
+    assert result.exit_code == 0, result.output
+    lines = {line.split()[1]: line for line in result.output.splitlines()[1:]}
+    assert " expired " in lines["old"]
+    assert " active " in lines["live"]
+
+
 def test_token_list_json_output(monkeypatch) -> None:
     """token list — JSON出力。"""
 

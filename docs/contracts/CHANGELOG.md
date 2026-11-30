@@ -9,6 +9,23 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Changed
+
+- `fabricgate watch` refuses a version in `<design-ref>` or `--shell` (`ns/design:1.0.0`) with exit 3 and points to `--since-version`. The version used to be dropped without a word, so the command checked for any version (CLI spec §3.8b). An empty `--since-version` is exit 3 too, where it used to mean "no `--since-version`".
+- `fabricgate watch --platform <board_id>/<runtime>` also counts a version that has only the `generic-{device_family}/<runtime>` platform for that board, as `pull` would fall back to it (client-behavior §6), and "latest" is the newest version available for that platform rather than the newest overall.
+- `fabricgate build` no longer replaces an existing `fabricgate-index.yaml` without asking: on a terminal it asks before overwriting it (default no), and without a terminal it exits 1 and writes nothing. A second build into the same folder used to drop the platforms the first one had listed. `--dry-run` is unchanged.
+
+### Fixed
+
+- `fabricgate login` stops polling once the device code has expired, also when the registry keeps answering `authorization_pending` or `slow_down` instead of `expired_token` (exit 3). A `null` or non-http(s) `verification_uri_complete` falls back to `verification_uri` instead of showing `None`; a `verification_uri` that is not an http(s) URL is exit 3. A missing, non-numeric, non-positive, non-finite or too large `interval` or `expires_in` means the default (5 s and 1800 s) instead of a traceback or a busy loop, and the client polls at most once a second.
+- `fabricgate search` and `list --remote` list a design once when a publish between two page requests moves it onto the next page, and stop when a page brings no new design (a registry that ignores `page` used to be asked forever by `list --remote`). `list --remote` asks for at most 1000 pages (100,000 designs).
+- `fabricgate push` (and `fabricgate.push()`) refuses a namespace override or a board override that is not a valid name with exit 3, instead of a `ValueError` traceback or an invalid platform ID.
+- `fabricgate token list` reads an expiry the registry sends without a UTC offset as UTC instead of failing with a `TypeError`.
+- Stored credentials are keyed by the registry URL without a trailing `/`, so `--registry https://host/api/v1/` and `https://host/api/v1` use the same login, and `fabricgate.client.delete_credentials()` removes it whichever form it is given. A login stored under a URL with a trailing `/` by an earlier version is still found, and is removed by `delete_credentials()` and replaced by the next login.
+- `fabricgate build`: an HWH interface whose VLNV has no `:` no longer fails with an `IndexError`, and an `OSError` while reading the bitstream for `--npq` is exit 4 with a message instead of a traceback.
+
+No API or schema change.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added

@@ -72,7 +72,8 @@ def token_list_cmd(obj: dict[str, object]) -> None:
         for k in keys:
             if k.revoked_at:
                 status = "revoked"
-            elif k.expires_at and k.expires_at <= now:
+            # A timestamp without an offset cannot be compared with an aware one: read it as UTC.
+            elif k.expires_at and k.expires_at.replace(tzinfo=k.expires_at.tzinfo or UTC) <= now:
                 status = "expired"
             else:
                 status = "active"

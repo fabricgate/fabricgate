@@ -397,7 +397,7 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
    - SemVer でないバージョン（`v1.0`、`1.0` など）も、エラーを表示して再入力を求める
    - Runtime は `pynq` と `linux-fpgamgr` から選ぶ。`nanopynq` は HWH からではなく `--npq` で作る（下記）。`programmer` も build では生成しない。HWH を出さないツールチェーン（Gowin など）のデザインが主な対象なので、platform-manifest-schema.md §6 に沿って手で書く
 7. 生成した index と manifest を push と同じ検証（`DesignIndex` と Platform Manifest のスキーマ）に通す。通らなければ何も書かずに exit 3 で終わる（例: タグが 10 個を超える、説明が 200 文字を超える）。`--dry-run` でも同じ
-8. `fabricgate-index.yaml` と `<board_id>/<runtime>/manifest.yaml` を出力する。`pynq` では manifest が hwh を宣言するので、パースした HWH を manifest と同じディレクトリに `design.hwh` としてコピーする（`linux-fpgamgr` の manifest には hwh が無いのでコピーしない）。manifest は bitstream を `design.bit` として宣言するので、push の前にそのパスへ bitstream を置く。アーティファクトの sha256 はプレースホルダーのままでよい（push が埋める。§3.2）
+8. `fabricgate-index.yaml` と `<board_id>/<runtime>/manifest.yaml` を出力する。`pynq` では manifest が hwh を宣言するので、パースした HWH を manifest と同じディレクトリに `design.hwh` としてコピーする（`linux-fpgamgr` の manifest には hwh が無いのでコピーしない）。manifest は bitstream を `design.bit` として宣言するので、push の前にそのパスへ bitstream を置く。アーティファクトの sha256 はプレースホルダーのままでよい（push が埋める。§3.2）。出力先に `fabricgate-index.yaml` が既にある場合（別のボードで build した後など）は、上書きすると先に書いたプラットフォームが index から消えるので、TTY では上書きするか確認し（既定は No。No なら exit 1）、非 TTY では何も書かずに exit 1 で終わる。`--dry-run` では確認しない
 
 **nanopynq（`--npq`）:** `.npq` の `board` をボード、`bitstream.file`（`.npq` と同じディレクトリのファイル）をビットストリームとし、runtime は `nanopynq` に決まる（Runtime は尋ねない）。名前・バージョン・説明・タグは上と同じく尋ねる。書く前に push と同じ `.npq` の確認（platform-manifest-schema.md §5.2）をビットストリームの実際の sha256 で行い、通らなければ exit 3。manifest は bitstream と `metadata`（`.npq`）を宣言し、両方のファイルを manifest と同じディレクトリにコピーするので、そのまま push できる。Board DB に載っているボードなら `device_family` も埋める。
 
@@ -698,7 +698,10 @@ no keychain is available.
 > Implementation: use [`keyring`](https://pypi.org/project/keyring/) library.
 > Service name: `fabricgate`, username: the registry API base URL used for the login
 > (e.g. `https://registry.fabricgate.dev/api/v1`), not just its hostname. The hostname is only
-> what the login message shows.
+> what the login message shows. A trailing `/` is removed from the URL first, here and as the key in
+> `credentials.json`, so `.../api/v1/` and `.../api/v1` are the same login; an entry stored under the URL
+> with a trailing `/` by an earlier version is still read, and is removed when the credentials are saved
+> again or deleted.
 
 Polling follows RFC 8628: `authorization_pending` keeps polling, `slow_down` adds 5 s to the
 interval. A `429` (registry rate limit) waits for `Retry-After` (seconds or HTTP-date; never
@@ -902,15 +905,15 @@ fabricgate watch <design-ref> [--shell <ns/design>] [--since-version <X.Y.Z>] [-
 ```
 
 **Arguments:**
-- `<design-ref>`: 監視対象デザイン（`namespace/design` 形式）
+- `<design-ref>`: 監視対象デザイン（`namespace/design` 形式）。`namespace/design:1.0.0` のようにバージョンを付けると exit 3（バージョンは `--since-version` で渡す）
 
 **Options:**
 
 | Option | Description |
 |---|---|
-| `--shell` | シェルデザインの新バージョンを監視（`ns/design` 形式） |
-| `--since-version` | このバージョンより新しいものを検索（省略時: 最新バージョン存在確認） |
-| `--platform` | 特定プラットフォームのバージョンのみ確認（省略時: 任意のプラットフォームで判定） |
+| `--shell` | シェルデザインの新バージョンを監視（`ns/design` 形式。バージョン付きは exit 3） |
+| `--since-version` | このバージョンより新しいものを検索（省略時: 最新バージョン存在確認。空文字は exit 3） |
+| `--platform` | 特定プラットフォームのバージョンのみ確認（省略時: 任意のプラットフォームで判定）。そのプラットフォームが無いバージョンでも、pull がフォールバックする `generic-{device_family}/<runtime>`（client-behavior.md §6）があれば対象にする。`latest` もこの条件を満たすバージョンの中の最新 |
 
 **Behavior:**
 

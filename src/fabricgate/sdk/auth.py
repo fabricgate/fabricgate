@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import re
 import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
+from typing import TypeGuard
 from urllib.parse import urlparse
 
 from fabricgate.client import auth
@@ -50,6 +52,27 @@ def _parse_expires(expires: str | None) -> str | None:
     if dt > datetime.now(tz=UTC) + timedelta(days=3650):
         raise SDKError("Expiry must not exceed 3650 days.", code=ExitKind.INVALID)
     return dt.isoformat()
+
+
+def _positive_seconds(value: object, default: float) -> float:
+    """A positive, finite JSON number from the device response; *default* for anything else."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return default
+    try:
+        seconds = float(value)
+    except OverflowError:  # an integer too large for a float
+        return default
+    return seconds if math.isfinite(seconds) and seconds > 0 else default
+
+
+def _is_http_url(value: object) -> TypeGuard[str]:
+    if not isinstance(value, str):
+        return False
+    try:
+        parsed = urlparse(value)
+    except ValueError:  # e.g. an unclosed "[" in the host
+        return False
+    return parsed.scheme in ("http", "https") and bool(parsed.netloc)
 
 
 def _retry_after_seconds(value: str | None) -> float | None:
@@ -111,11 +134,19 @@ def login(
                 raise
 
         user_code: str = device_resp["user_code"]
-        verification_uri: str = device_resp.get("verification_uri_complete", device_resp["verification_uri"])
+        # The user opens this link, so only an http(s) URL is shown; verification_uri_complete may be null.
+        complete = device_resp.get("verification_uri_complete")
+        verification_uri: str = complete if _is_http_url(complete) else device_resp["verification_uri"]
+        if not _is_http_url(verification_uri):
+            raise SDKError(
+                f"The registry sent a verification URI that is not an http(s) URL: {verification_uri!r}",
+                code=ExitKind.INVALID,
+            )
         device_code: str = device_resp["device_code"]
-        interval: float = float(device_resp.get("interval", poll_interval))
-        # Without expires_in (RFC 8628 requires it) assume 1800 s, the lifetime in RFC 8628 §3.2's example.
-        deadline = time.monotonic() + float(device_resp.get("expires_in", 1800))
+        # At most one poll a second, whatever the server or the caller asks for.
+        interval = max(1.0, _positive_seconds(device_resp.get("interval"), poll_interval))
+        # Without a usable expires_in (RFC 8628 requires it) assume 1800 s, the lifetime in RFC 8628 §3.2's example.
+        deadline = time.monotonic() + _positive_seconds(device_resp.get("expires_in"), 1800.0)
 
         if on_user_code is not None:
             on_user_code(verification_uri, user_code)
@@ -124,6 +155,12 @@ def login(
         with RegistryClient(base_url=registry) as client:
             wait = interval
             while True:
+                # Checked on every poll: a registry that never answers expired_token must not keep us polling.
+                if time.monotonic() + wait > deadline:
+                    raise SDKError(
+                        "The device code expired before the login was approved. Run 'fabricgate login' again.",
+                        code=ExitKind.INVALID,
+                    )
                 time.sleep(wait)
                 wait = interval
                 try:

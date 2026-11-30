@@ -42,7 +42,7 @@ def _try_keyring_save(cred: Credentials) -> bool:
 
         keyring.set_password(
             _KEYRING_SERVICE,
-            cred.registry,
+            _keys(cred.registry)[0],
             cred.model_dump_json(),
         )
         return True
@@ -93,6 +93,12 @@ def _save_creds_file(creds: dict[str, Credentials], path: Path) -> None:
         raise
 
 
+def _keys(registry: str) -> tuple[str, str]:
+    """The store key for *registry* (no trailing "/"), then the one an earlier version may have saved it under."""
+    key = registry.rstrip("/")
+    return key, f"{key}/"
+
+
 # ---- Public API ----
 
 
@@ -110,16 +116,19 @@ def load_credentials(registry: str, path: Path | None = None) -> Credentials | N
             expires_at=datetime.max.replace(tzinfo=UTC),
             scopes=[],
         )
-    cred = _try_keyring_load(registry)
-    if cred is not None:
-        return cred
+    keys = _keys(registry)
+    for key in keys:
+        cred = _try_keyring_load(key)
+        if cred is not None:
+            return cred
     creds = _load_creds_file(path or _DEFAULT_CRED_PATH)
-    return creds.get(registry)
+    return next((creds[key] for key in keys if key in creds), None)
 
 
 def _drop_file_entry(registry: str, file_path: Path) -> None:
     creds = _load_creds_file(file_path)
-    if creds.pop(registry, None) is not None:
+    removed = [key for key in _keys(registry) if creds.pop(key, None) is not None]
+    if removed:
         _save_creds_file(creds, file_path)
 
 
@@ -129,7 +138,9 @@ def save_credentials(cred: Credentials, path: Path | None = None) -> Literal["ke
     After a keychain save, an entry left in the file by an earlier fallback login
     is removed so the old token does not stay on disk in plain text.
     """
+    key, legacy_key = _keys(cred.registry)
     if _try_keyring_save(cred):
+        _try_keyring_delete(legacy_key)
         try:
             _drop_file_entry(cred.registry, path or _DEFAULT_CRED_PATH)
         except (OSError, ValueError):
@@ -138,7 +149,8 @@ def save_credentials(cred: Credentials, path: Path | None = None) -> Literal["ke
         return "keyring"
     file_path = path or _DEFAULT_CRED_PATH
     creds = _load_creds_file(file_path)
-    creds[cred.registry] = cred
+    creds.pop(legacy_key, None)
+    creds[key] = cred
     _save_creds_file(creds, file_path)
     return "file"
 
@@ -149,7 +161,8 @@ def delete_credentials(registry: str, path: Path | None = None) -> None:
     Both are cleared because an earlier login may have fallen back to the file;
     leaving that entry would bring the old token back once the keychain is empty.
     """
-    deleted_from_keyring = _try_keyring_delete(registry)
+    deleted = [_try_keyring_delete(key) for key in _keys(registry)]
+    deleted_from_keyring = any(deleted)
     try:
         _drop_file_entry(registry, path or _DEFAULT_CRED_PATH)
     except (OSError, ValueError):
