@@ -1249,6 +1249,33 @@ class TestPublishVersionArtifactUrl:
         assert b"Content-Type: text/markdown" in readme_part
         assert b"# Blink\n" in readme_part
 
+    @pytest.mark.parametrize(
+        ("field", "content_type"),
+        [
+            ("index", b"application/x-yaml"),
+            ("platform:xc7z020/pynq:manifest", b"application/x-yaml"),
+            # Named "manifest", but not a manifest: the registry refuses them as YAML (415).
+            ("platform:xc7z020/pynq:artifact:manifest", b"application/octet-stream"),
+            ("platform:xc7z020/pynq:attestation:manifest", b"application/octet-stream"),
+        ],
+    )
+    def test_part_content_type_follows_the_part_kind(self, field: str, content_type: bytes) -> None:
+        seen: dict[str, bytes] = {}
+
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            seen["body"] = request.read()
+            return httpx2.Response(
+                200,
+                json={"name": "demo/blink", "version": "1.0.0", "platforms": ["xc7z020/pynq"], "published_at": _NOW},
+                request=request,
+            )
+
+        client = _make_client(httpx2.MockTransport(_handler))
+        client.publish_version("demo", "blink", "1.0.0", {field: b"data"})
+
+        part = next(p for p in seen["body"].split(b"\r\n--") if f'name="{field}"'.encode() in p)
+        assert b"Content-Type: " + content_type in part
+
 
 # ---------------------------------------------------------------------------
 # URL path segments
