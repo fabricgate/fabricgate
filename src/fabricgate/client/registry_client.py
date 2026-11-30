@@ -259,7 +259,9 @@ def _part_content_type(field_name: str) -> str:
     """Return the appropriate MIME type for a multipart field."""
     if field_name == "readme":
         return "text/markdown"
-    if field_name == "index" or field_name.endswith(":manifest"):
+    # Decided by the part's kind, not the name's suffix: an artifact or attestation bundle
+    # may itself be named "manifest". Platform IDs never contain ":".
+    if field_name == "index" or (field_name.startswith("platform:") and field_name.split(":")[2:] == ["manifest"]):
         return "application/x-yaml"
     return "application/octet-stream"
 
