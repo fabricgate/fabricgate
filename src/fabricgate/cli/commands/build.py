@@ -13,7 +13,7 @@ import yaml
 from pydantic import TypeAdapter, ValidationError
 
 from fabricgate.cli.exit_codes import exit_with
-from fabricgate.cli.formatting import sanitize
+from fabricgate.cli.formatting import sanitize, sanitize_lines
 from fabricgate.client.errors import FailureKind
 from fabricgate.client.publisher import MAX_NPQ_BYTES, PublishError, check_npq
 from fabricgate.client.validator import contained_file_problem, is_single_filename, sha256_hex
@@ -488,7 +488,7 @@ def _parse_hwh_and_report(hwh_path: Path) -> HwhInfo:
         exit_with(FailureKind.GENERIC)
 
     if hwh_info.boardpart:
-        click.echo(f"  BOARDPART: {hwh_info.boardpart}")
+        click.echo(f"  BOARDPART: {sanitize(hwh_info.boardpart)}")
     else:
         click.echo("  BOARDPART: (not found)")
     if hwh_info.interfaces:
@@ -499,7 +499,7 @@ def _parse_hwh_and_report(hwh_path: Path) -> HwhInfo:
             iface_summary += f", {axi_count} AXI"
         if bs_count:
             bs_names = [i.vlnv.split(":")[-2] for i in hwh_info.interfaces if i.is_board_specific]
-            iface_summary += f", board-specific: {', '.join(bs_names)}"
+            iface_summary += f", board-specific: {sanitize(', '.join(bs_names))}"
         click.echo(f"  EXTERNALINTERFACES: {iface_summary}")
     else:
         click.echo("  EXTERNALINTERFACES: (none)")
@@ -523,25 +523,27 @@ def _choose_board(hwh_info: HwhInfo) -> tuple[str, str | None]:
 
     entry = db.lookup_by_boardpart(hwh_info.boardpart)
     if entry:
-        click.echo(f"  → Board DB match: {entry.board_id} ({entry.display_name})")
+        click.echo(sanitize(f"  → Board DB match: {entry.board_id} ({entry.display_name})"))
         return entry.board_id, entry.device_family
 
     # Not in Board DB — propose virtual board
     click.echo("  → Board DB: not found")
     proposed_board_id, device_family = _resolve_board_id(hwh_info, db)
+    # The suggested board id embeds the device family and package read from the .hwh PART.
+    shown_board_id = sanitize(proposed_board_id)
     if hwh_info.design_portability == "axi-only":
-        click.echo(f"  → Suggest: {proposed_board_id}")
+        click.echo(f"  → Suggest: {shown_board_id}")
         if not click.confirm(
-            f"\n  Board '{hwh_info.boardpart}' is not in the Board DB.\n"
-            f"  Treat as {proposed_board_id} (AXI-only, any {device_family} board)?",
+            f"\n  Board '{sanitize(hwh_info.boardpart)}' is not in the Board DB.\n"
+            f"  Treat as {shown_board_id} (AXI-only, any {sanitize(device_family)} board)?",
             default=True,
         ):
             click.echo("Aborted.", err=True)
             exit_with(FailureKind.GENERIC)
     else:
-        click.echo(f"  → Suggest: {proposed_board_id}")
+        click.echo(f"  → Suggest: {shown_board_id}")
         if not click.confirm(
-            f"\n  Platform will be registered as: {proposed_board_id}/<runtime>\n  Continue?",
+            f"\n  Platform will be registered as: {shown_board_id}/<runtime>\n  Continue?",
             default=True,
         ):
             click.echo("Aborted.", err=True)
@@ -590,10 +592,11 @@ def _write_outputs(
         click.echo(f"  (dry-run) {manifest_path}")
         for path in copy_paths:
             click.echo(f"  (dry-run) {path}")
+        # safe_dump(allow_unicode=True) leaves bidi overrides in interface names (from the .hwh) as is.
         click.echo("\n--- fabricgate-index.yaml ---")
-        click.echo(index_yaml)
+        click.echo(sanitize_lines(index_yaml))
         click.echo(f"--- {platform_id}/manifest.yaml ---")
-        click.echo(manifest_yaml)
+        click.echo(sanitize_lines(manifest_yaml))
         return
 
     try:

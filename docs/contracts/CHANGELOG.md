@@ -15,6 +15,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 - Artifact and attestation bundle file names must be plain file names: `./a.bit`, `a.bit/`, `a.bit/.`, names containing `\` or `:` and names ending in `.` or a space are now refused like `../a.bit` (on Windows `D:a.bit` is on another drive, and `a.bit::$DATA`, `a.bit.` and `a.bit ` name `a.bit`). A manifest that names `manifest.yaml`, `manifest.yml`, `manifest.json`, `deps` or `shell`, or the same file twice (case-insensitive, the bundle included), is refused by `push` and `pull` (exit 3), as `pull` would write one file over another or over the manifest (client-behavior §10.3).
 - `fabricgate pull` writes everything to a staging directory inside the output directory and moves the files into place only after every digest and attestation check has passed: a pull that fails a check leaves no file behind and keeps the files of an earlier pull (only a file system error during the final moves can leave it partly updated). A symlink at a destination is replaced instead of written through, and a symlinked directory such as `deps/` that leads outside the output directory stops the pull (exit 3) before anything is moved. `cosign verify-blob` now gets absolute paths, with the manifest after `--`. `fabricgate.client.puller.pull_design` raises `ValueError` for a namespace, design or version that is not a valid design ref.
 
+### Fixed
+
+- `fabricgate deprecate` / `sdk.deprecate()` send the deprecation message as `deprecation_message`, the key `DeprecateRequest` defines. They sent `message`, which a registry that follows the contract rejects with `422`. `--successor` / `successor` must now be a version (`X.Y.Z`) of the same design, as `DeprecateRequest.successor` requires; anything else, including the design ref (`ns/design:X.Y.Z`) that the help text and the CLI specification used to show, is exit 3 before a request is sent. No API or schema change.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added
