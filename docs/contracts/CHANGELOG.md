@@ -11,9 +11,9 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ### Changed
 
-- The client refuses to send a token over plain `http://` to any host but `localhost`, `127.0.0.0/8` and `::1`: a command that would use credentials with such a registry URL exits 3 before it connects. Use an `https://` registry URL. Commands without credentials still accept plain http.
+- The client refuses to send a token over plain `http://` to any host but `localhost`, `127.0.0.0/8` and `::1`: a command that would use credentials with such a registry URL exits 3 before it connects. Use an `https://` registry URL. Commands without credentials still accept plain http. A registry URL whose scheme is not `http` or `https` (such as `ws://`, `wss://`, or none) is invalid configuration (exit 3) with or without credentials.
 - `fabricgate pull` (and the SDK's `pull()`) no longer sends `FABRICGATE_TOKEN`. The variable is not tied to a registry, and pull does not need a token, so it would reach whatever `--registry` names. Pull still sends an explicit `token=` and the credentials `fabricgate login` stored for that registry.
-- Artifact downloads do not follow a redirect from `https` to plain `http`, and a `3xx` that is not followed (no `Location`, too many hops) is an error (exit 4) instead of an empty artifact. An artifact larger than 512 MiB is refused (exit 3) without being read to the end.
+- Artifact downloads do not follow a redirect from `https` to plain `http`, and a `3xx` that is not followed (no `Location`, too many hops) is an error (exit 4) instead of an empty artifact. An artifact larger than 512 MiB is refused (exit 3) without being read to the end, and of an error response only the first 64 KiB are read.
 - Artifact uploads report a `3xx` from storage as a failure (exit 4), and refuse a plain-http upload URL from an `https` registry.
 - HTTP `413` and `415` from the registry are `INVALID` (exit 3) instead of `GENERIC` (exit 1).
 - Pull checks every manifest it fetches (root, dependencies, shell) against the design and runtime it asked for, also without `--verify-attestation`, and the root manifest against the registry's `digest` for the platform unless `--no-verify` is given. A mismatch exits 3 before that manifest or any artifact is written. The cache index records the digest of the manifest actually received.

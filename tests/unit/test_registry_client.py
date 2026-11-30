@@ -1475,6 +1475,28 @@ def test_https_loopback_and_anonymous_plain_http_are_allowed(base_url: str, toke
     RegistryClient(base_url=base_url, token=token).close()
 
 
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "ws://registry.example/api/v1",
+        "ws://localhost:8000/api/v1",
+        "wss://registry.example/api/v1",
+        "ftp://registry.example/api/v1",
+        "registry.example/api/v1",
+    ],
+)
+@pytest.mark.parametrize("token", ["secret-token", None])
+def test_a_registry_url_that_is_not_http_or_https_is_refused(base_url: str, token: str | None) -> None:
+    """ws is plain http and wss is not checked as https, so neither may carry a token or downloads."""
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    with pytest.raises(InvalidRegistryURLError) as exc_info:
+        RegistryClient(base_url=base_url, token=token)
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert "secret-token" not in str(exc_info.value)
+
+
 @pytest.mark.parametrize("status", [413, 415])
 def test_payload_too_large_and_unsupported_media_type_are_invalid(status: int) -> None:
     from fabricgate.client.errors import FailureKind
@@ -1581,6 +1603,45 @@ def test_download_stops_reading_past_the_limit(monkeypatch: pytest.MonkeyPatch) 
         _download(client)
     assert exc_info.value.kind == FailureKind.INVALID
     assert sent == [b"123", b"45"]
+
+
+def test_download_reads_only_a_bounded_prefix_of_an_error_body() -> None:
+    """An error from the storage cannot make the client read an endless body past the artifact limit."""
+    sent: list[int] = []
+
+    def _body():
+        for i in range(1000):
+            sent.append(i)
+            yield b"x" * 1024
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(307, headers={"Location": "https://storage.test/obj"}, request=request)
+        return httpx2.Response(500, content=_body(), request=request)
+
+    with pytest.raises(RegistryError) as exc_info:
+        _download(_https_client(_handler))
+    assert exc_info.value.status_code == 500
+    assert len(sent) < 100
+
+
+def test_download_error_envelope_is_still_parsed_from_a_compressed_body() -> None:
+    import gzip
+
+    envelope = b'{"error": {"code": "RATE_LIMITED", "message": "slow down"}}'
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            429,
+            content=gzip.compress(envelope),
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json", "Retry-After": "7"},
+            request=request,
+        )
+
+    with pytest.raises(RegistryError) as exc_info:
+        _download(_https_client(_handler))
+    assert exc_info.value.error.error.code == "RATE_LIMITED"
+    assert exc_info.value.retry_after == "7"
 
 
 def test_download_at_the_limit_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:

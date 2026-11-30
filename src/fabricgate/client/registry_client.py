@@ -158,6 +158,9 @@ class ResponseTooLargeError(RegistryError):
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 """Largest artifact ``download_artifact`` accepts: the registry's default limit for an external artifact URL."""
 
+_MAX_ERROR_BODY_BYTES = 64 * 1024
+"""How much of an error response ``download_artifact`` reads; a longer body is not an error envelope."""
+
 
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
@@ -325,6 +328,12 @@ class RegistryClient:
             # e.g. a typo in the port of --registry / FG_REGISTRY / config (not an OSError or HTTPError).
             raise InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}") from exc
         url = self._client.base_url
+        if url.scheme not in ("http", "https"):
+            # httpx2 also speaks ws (plain http) and wss, which the http/https checks below would miss.
+            self._client.close()
+            raise InvalidRegistryURLError(
+                f"Invalid registry URL: unsupported scheme {url.scheme!r}. Use an https:// registry URL."
+            )
         if token and url.scheme == "http" and not _is_loopback(url.host):
             self._client.close()
             raise InvalidRegistryURLError(
@@ -460,8 +469,26 @@ class RegistryClient:
                         f"while downloading {filename}. A proxy or login page may be answering."
                     )
                 if not resp.is_success:
-                    resp.read()
-                    _raise_for_status(resp)
+                    # Only the error envelope is parsed: read a bounded prefix, never an endless body.
+                    body = b""
+                    for chunk in resp.iter_bytes():
+                        body += chunk
+                        if len(body) > _MAX_ERROR_BODY_BYTES:
+                            break
+                    headers = [
+                        (k, v)
+                        for k, v in resp.headers.multi_items()
+                        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+                    ]
+                    _raise_for_status(
+                        httpx2.Response(
+                            resp.status_code,
+                            headers=headers,
+                            content=body,
+                            request=resp.request,
+                            extensions=resp.extensions,
+                        )
+                    )
                 return self._read_artifact(resp, filename, on_progress)
             finally:
                 resp.close()
