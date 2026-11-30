@@ -662,7 +662,7 @@ class RegistryClient:
         successor: str | None = None,
     ) -> DeprecateResponse:
         """Set a design version to deprecated state."""
-        body: dict[str, Any] = {"message": message}
+        body: dict[str, Any] = {"deprecation_message": message}
         if successor:
             body["successor"] = successor
         resp = self._request(

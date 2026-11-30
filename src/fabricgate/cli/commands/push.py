@@ -11,6 +11,7 @@ import click
 import yaml
 
 from fabricgate.cli.exit_codes import exit_with, sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.client.errors import FailureKind
 from fabricgate.sdk import api as sdk_api
 
@@ -205,8 +206,8 @@ def push_cmd(
     if promoted_platform:
         click.echo(f"Pushed as {promoted_platform}")
     else:
-        click.echo(f"Published: {result.name}:{result.version} ({len(result.platforms)} platforms)")
+        click.echo(sanitize(f"Published: {result.name}:{result.version} ({len(result.platforms)} platforms)"))
     if result.quota_warning:
-        click.echo(f"  ⚠ {result.quota_warning}", err=True)
+        click.echo(f"  ⚠ {sanitize(result.quota_warning)}", err=True)
     if result.sha_warning:
-        click.echo(f"  ⚠ Warning: {result.sha_warning}", err=True)
+        click.echo(f"  ⚠ Warning: {sanitize(result.sha_warning)}", err=True)

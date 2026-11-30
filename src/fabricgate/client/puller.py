@@ -10,7 +10,9 @@ maps to process exit codes (that is the caller's / CLI's concern).
 
 from __future__ import annotations
 
+import errno
 import hashlib
+import os
 import shutil
 import subprocess
 import tempfile
@@ -20,12 +22,15 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
+from pydantic import TypeAdapter, ValidationError
+
 from fabricgate.client import cache
 from fabricgate.client.registry_client import RegistryClientProtocol, RegistryError
 from fabricgate.client.resolver import resolve_platform_detailed, satisfies
-from fabricgate.client.validator import artifact_refs, is_single_filename
+from fabricgate.client.validator import artifact_refs, is_single_filename, manifest_filename_problem
 from fabricgate.models.api.errors import ErrorCode
 from fabricgate.models.api.responses import ShellInfo
+from fabricgate.models.common import DesignName, SemVer
 from fabricgate.models.design_index import DesignIndex, PlatformEntry
 from fabricgate.models.platform_manifest import (
     Dependency,
@@ -172,10 +177,12 @@ def _verify_manifest_attestation(
             [
                 "cosign",
                 "verify-blob",
-                str(manifest_dir / "manifest.yaml"),
                 "--bundle",
-                str(bundle_path),
+                str(bundle_path.resolve()),
                 *signer.cosign_args(),
+                # Flags end here, so the blob path cannot be taken for one.
+                "--",
+                str((manifest_dir / "manifest.yaml").resolve()),
             ],
             capture_output=True,
             text=True,
@@ -234,6 +241,9 @@ def _fetch_manifest(
     for artifact in artifact_refs(manifest):
         # Before anything is written or fetched, so a manifest naming a path outside dest stops the pull here.
         _validate_artifact_filename(str(artifact.file), context=f"{prefix}manifest")
+    if problem := manifest_filename_problem(manifest):
+        # One file would overwrite another, or the manifest itself after its attestation was checked.
+        raise IntegrityError(f"Invalid file names in {prefix}manifest {ref}: {problem}")
     (dest / "manifest.yaml").write_bytes(manifest_bytes)
     fetch = partial(client.download_artifact, namespace, design, version, board, runtime)
     if signer is not None:
@@ -527,6 +537,35 @@ def _satisfies(version: str, constraint: str) -> bool:
         raise AttestationError(str(exc)) from exc
 
 
+_DESIGN_NAME_ADAPTER: TypeAdapter[str] = TypeAdapter(DesignName)
+_SEMVER_ADAPTER: TypeAdapter[str] = TypeAdapter(SemVer)
+
+
+def _commit(staging: Path, target: Path) -> None:
+    """Move every file under *staging* to the same place under *target*, each with one ``os.replace``.
+
+    Called once every manifest and artifact has been checked. ``os.replace`` swaps the directory
+    entry, so a symlink at the destination is replaced rather than written through; a symlinked
+    directory on the way (``deps/`` and so on) that leads outside *target* is refused.
+    """
+    moves = [(src, target / src.relative_to(staging)) for src in staging.rglob("*") if src.is_file()]
+    # Checked before anything is created or moved, so a refusal or a conflict leaves target as it was.
+    root = target.resolve()
+    for _, dest in moves:
+        try:
+            parent = dest.parent.resolve()
+        except RuntimeError:  # a symlink loop on Python 3.11 and 3.12; on 3.13 mkdir below raises this OSError
+            raise OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(dest.parent)) from None
+        if not parent.is_relative_to(root):
+            raise IntegrityError(f"Cannot write {dest}: a symbolic link leads outside {target}")
+    for _, dest in moves:
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        if dest.is_dir() and not dest.is_symlink():
+            raise IsADirectoryError(errno.EISDIR, os.strerror(errno.EISDIR), str(dest))
+    for src, dest in moves:
+        os.replace(src, dest)
+
+
 def pull_design(
     client: RegistryClientProtocol,
     namespace: str,
@@ -551,10 +590,22 @@ def pull_design(
     carry a cosign bundle signed by *attestation_signer*. *on_progress* is
     called while root, dependency and shell artifacts are fetched.
 
+    Nothing is written to the output directory until every manifest and artifact has
+    been checked, so a pull that fails a check leaves it, with the files of an earlier
+    pull, as it was. Only a file system error while the checked files are moved into
+    place can leave it partly updated.
+
     Raises client-layer exceptions (:class:`PullError` subclasses,
     :class:`RegistryError`, :class:`~fabricgate.client.resolver.ResolutionError`,
-    ``OSError``); callers map these to messages / exit codes.
+    ``OSError``), and ``ValueError`` for a malformed *namespace*, *design* or
+    *version*; callers map these to messages / exit codes.
     """
+    try:
+        # design and version name the default output directory, and every part is a URL segment.
+        _DESIGN_NAME_ADAPTER.validate_python(f"{namespace}/{design}")
+        _SEMVER_ADAPTER.validate_python(version)
+    except ValidationError:
+        raise ValueError(f"Invalid design ref: {namespace}/{design}:{version}") from None
     if verify_attestation and not verify_digests:
         # The signature covers the manifest only; artifacts are bound to it by digest.
         raise AttestationError(
@@ -593,89 +644,94 @@ def pull_design(
     target_dir = Path(output) if output is not None else Path.cwd() / f"{design}-{version}"
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    # Every manifest (root, dependencies, shell) is fetched and checked before any artifact is
-    # downloaded, so with --verify-attestation nothing the signed manifests do not declare is written.
-    root: _FetchedManifest | None = None
-    root_manifest: PlatformManifest | None = None
-    # The registry's digest for a version published before it checked index digests can be stale,
-    # so --no-verify skips this check as well.
-    root_digest = str(selected.digest) if verify_digests else None
-    if not deps_only:
-        root = _fetch_manifest(
-            client,
-            namespace,
-            design,
-            version,
-            board_id,
-            runtime,
-            target_dir,
-            signer=signer,
-            expected_digest=root_digest,
-        )
-        root_manifest = root.manifest
-    elif signer is not None:
-        # --deps-only skips the root, but its signed manifest says which dependencies are expected.
-        with tempfile.TemporaryDirectory() as scratch:
-            root_manifest = _fetch_manifest(
+    # Everything is written to a staging directory inside target_dir (one file system, so os.replace
+    # works there) and moved into place only after every manifest and artifact has been checked.
+    with tempfile.TemporaryDirectory(prefix=".fabricgate-pull-", dir=target_dir) as staging_dir:
+        staging = Path(staging_dir)
+        # Every manifest (root, dependencies, shell) is fetched and checked before any artifact is
+        # downloaded, so with --verify-attestation nothing the signed manifests do not declare is written.
+        root: _FetchedManifest | None = None
+        root_manifest: PlatformManifest | None = None
+        # The registry's digest for a version published before it checked index digests can be stale,
+        # so --no-verify skips this check as well.
+        root_digest = str(selected.digest) if verify_digests else None
+        if not deps_only:
+            root = _fetch_manifest(
                 client,
                 namespace,
                 design,
                 version,
                 board_id,
                 runtime,
-                Path(scratch),
+                staging,
                 signer=signer,
                 expected_digest=root_digest,
-            ).manifest
+            )
+            root_manifest = root.manifest
+        elif signer is not None:
+            # --deps-only skips the root, but its signed manifest says which dependencies are expected.
+            with tempfile.TemporaryDirectory() as scratch:
+                root_manifest = _fetch_manifest(
+                    client,
+                    namespace,
+                    design,
+                    version,
+                    board_id,
+                    runtime,
+                    Path(scratch),
+                    signer=signer,
+                    expected_digest=root_digest,
+                ).manifest
 
-    deps = (
-        None
-        if no_deps
-        else _fetch_dependencies(
-            client,
-            namespace,
-            design,
-            version,
-            board_id,
-            runtime,
-            target_dir,
-            include_optional=include_optional_deps,
-            signer=signer,
+        deps = (
+            None
+            if no_deps
+            else _fetch_dependencies(
+                client,
+                namespace,
+                design,
+                version,
+                board_id,
+                runtime,
+                staging,
+                include_optional=include_optional_deps,
+                signer=signer,
+            )
         )
-    )
-    check_shell = not deps_only and not no_shell
-    shell = (
-        _fetch_shell(client, namespace, design, version, board_id, runtime, target_dir, signer=signer)
-        if check_shell
-        else None
-    )
-    if signer is not None and root_manifest is not None:
-        _check_signed_declarations(root_manifest, f"{board_id}/{runtime}", deps, shell, check_shell=check_shell)
+        check_shell = not deps_only and not no_shell
+        shell = (
+            _fetch_shell(client, namespace, design, version, board_id, runtime, staging, signer=signer)
+            if check_shell
+            else None
+        )
+        if signer is not None and root_manifest is not None:
+            _check_signed_declarations(root_manifest, f"{board_id}/{runtime}", deps, shell, check_shell=check_shell)
 
-    download = partial(
-        _download_artifacts, verify_digests=verify_digests, cache_dir=cache_path, on_progress=on_progress
-    )
-    downloaded_files: list[str] = []
-    cached = False
-    if root is not None:
-        downloaded_files, cached = download(root)
-    dep_refs: list[str] = []
-    dependency_yanked_warnings: list[str] = []
-    if deps:
-        for _, fetched in deps:
-            download(fetched)
-        dep_refs = [fetched.ref for _, fetched in deps]
-        dependency_yanked_warnings = _dependency_yanked_warnings(deps)
-    shell_ref: str | None = None
-    shell_yanked_warning: str | None = None
-    if shell is not None:
-        shell_info, shell_manifest = shell
-        download(shell_manifest)
-        shell_ref = shell_manifest.ref
-        # The pin is an exact version, so a yanked shell still resolves; say so like `verify` does.
-        if shell_info.yanked:
-            reason = f": {shell_info.yanked_reason}" if shell_info.yanked_reason else ""
-            shell_yanked_warning = f"Shell {shell_ref} is yanked{reason}"
+        download = partial(
+            _download_artifacts, verify_digests=verify_digests, cache_dir=cache_path, on_progress=on_progress
+        )
+        downloaded_files: list[str] = []
+        cached = False
+        if root is not None:
+            downloaded_files, cached = download(root)
+        dep_refs: list[str] = []
+        dependency_yanked_warnings: list[str] = []
+        if deps:
+            for _, fetched in deps:
+                download(fetched)
+            dep_refs = [fetched.ref for _, fetched in deps]
+            dependency_yanked_warnings = _dependency_yanked_warnings(deps)
+        shell_ref: str | None = None
+        shell_yanked_warning: str | None = None
+        if shell is not None:
+            shell_info, shell_manifest = shell
+            download(shell_manifest)
+            shell_ref = shell_manifest.ref
+            # The pin is an exact version, so a yanked shell still resolves; say so like `verify` does.
+            if shell_info.yanked:
+                reason = f": {shell_info.yanked_reason}" if shell_info.yanked_reason else ""
+                shell_yanked_warning = f"Shell {shell_ref} is yanked{reason}"
+        _commit(staging, target_dir)
 
     if cache_path is not None and root is not None:  # root is None only with --deps-only
         cache.store(

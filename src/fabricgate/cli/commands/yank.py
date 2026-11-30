@@ -7,6 +7,7 @@ import json
 import click
 
 from fabricgate.cli.exit_codes import sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.sdk import api as sdk_api
 
 
@@ -37,10 +38,10 @@ def yank_cmd(
     else:
         count = len(results)
         if count == 1:
-            click.echo(f"\nYanking {results[0].name}:{results[0].version} ...")
+            click.echo("\n" + sanitize(f"Yanking {results[0].name}:{results[0].version} ..."))
         else:
-            click.echo(f"\nYanking {count} versions of {results[0].name} ...")
+            click.echo("\n" + sanitize(f"Yanking {count} versions of {results[0].name} ..."))
         for r in results:
-            click.echo(f"  \u2713 yanked  {r.name}:{r.version}")
+            click.echo(sanitize(f"  \u2713 yanked  {r.name}:{r.version}"))
         if reason:
-            click.echo(f"  Reason: {reason}")
+            click.echo(f"  Reason: {sanitize(reason)}")

@@ -126,6 +126,16 @@ def deprecate(
 
     namespace, design, version_list = _parse_versions(design_ref, versions, "deprecate")
 
+    if successor is not None:
+        # The API takes a successor version of the same design (DeprecateRequest.successor), not a design ref.
+        try:
+            _validate_semver(successor)
+        except SDKError as exc:
+            raise SDKError(
+                f"Invalid successor: {successor!r}. Give a version (X.Y.Z) of {namespace}/{design}.",
+                code=ExitKind.INVALID,
+            ) from exc
+
     results: list[DeprecateResult] = []
     with (
         _name_done_versions(results, "deprecated"),
