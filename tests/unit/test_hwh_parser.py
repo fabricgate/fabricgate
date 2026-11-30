@@ -709,6 +709,9 @@ _BUILD_INPUT = "myns/my-design\n1.0.0\npynq\nLED blink\n\n"
 _UNKNOWN_BOARDPART = "acme.com:board:part0:1.0"
 _AXI_IFACE = ParsedInterface(name="S_AXI", vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4LITE")
 _HDMI_IFACE = ParsedInterface(name="hdmi_out", vlnv="digilentinc.com:interface:hdmi_rtl:1.0")
+# As in test_cli.py: an OSC title change, a bell, a bidi override and line breaks.
+_EVIL = "evil\x1b]0;pwned\x07‮\r\nx"
+_CONTROLS = ("\x1b", "\x07", "‮", "\r")
 
 
 def _invoke_build(
@@ -717,6 +720,7 @@ def _invoke_build(
     info: HwhInfo,
     args: list[str],
     stdin: str,
+    display_name: str = "Xilinx ZCU104",
 ) -> Result:
     """Run ``build`` with *info* as the parsed HWH and a Board DB that only knows the ZCU104."""
     src = tmp_path / "vivado"
@@ -728,7 +732,7 @@ def _invoke_build(
         [
             BoardEntry(
                 board_id="zcu104",
-                display_name="Xilinx ZCU104",
+                display_name=display_name,
                 boardpart="xilinx.com:zcu104:part0:1.1",
                 device_family="xczu7ev",
             )
@@ -816,6 +820,47 @@ class TestBuildCmdBoardResolution:
         assert "→ No BOARDPART; cannot look up board" in result.output
         assert "Continue?" not in result.output
         assert (tmp_path / "my-design" / "generic-xc7z020" / "pynq" / "manifest.yaml").exists()
+
+    @pytest.mark.parametrize(
+        "interfaces",
+        [
+            [_AXI_IFACE],
+            [_AXI_IFACE, ParsedInterface(name="hdmi_out", vlnv=f"digilentinc.com:interface:hdmi_{_EVIL}:1.0")],
+        ],
+        ids=["axi-only", "board-specific"],
+    )
+    def test_hwh_text_is_printed_without_control_characters(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interfaces: list[ParsedInterface]
+    ) -> None:
+        """BOARDPART, the device family and interface VLNVs come from the .hwh: printed with controls replaced."""
+        info = HwhInfo(_EVIL, "xc7z020clg400-1", _EVIL, "clg400", list(interfaces))
+        result = _invoke_build(tmp_path, monkeypatch, info, [], "n\n")
+
+        assert result.exit_code == 1, result.output  # declined at the confirmation
+        assert "BOARDPART: evil?" in result.output
+        assert "Suggest: " in result.output
+        assert not any(c in result.output for c in _CONTROLS), result.output
+
+    def test_board_db_display_name_is_printed_without_control_characters(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--dry-run"], _BUILD_INPUT, display_name=_EVIL)
+
+        assert result.exit_code == 0, result.output
+        assert "Board DB match: zcu104 (evil?" in result.output
+        assert not any(c in result.output for c in _CONTROLS), result.output
+
+    def test_dry_run_yaml_is_printed_without_control_characters(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Interface names come from the .hwh and pass push's checks; the --dry-run preview replaces their controls."""
+        iface = ParsedInterface(name=_EVIL, vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4LITE")
+        info = HwhInfo(None, "xc7z020clg400-1", "xc7z020", "clg400", [iface])
+        result = _invoke_build(tmp_path, monkeypatch, info, ["--dry-run"], _BUILD_INPUT)
+
+        assert result.exit_code == 0, result.output
+        assert "--- generic-xc7z020/pynq/manifest.yaml ---" in result.output
+        assert not any(c in result.output for c in _CONTROLS), result.output
 
     def test_parse_error_exits_1(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         def _raise(_path: Path) -> HwhInfo:
