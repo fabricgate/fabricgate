@@ -1153,6 +1153,46 @@ def test_build_npq_refuses_files_named_manifest_yaml(
     assert not (tmp_path / "base").exists()
 
 
+def test_build_npq_refuses_a_symlinked_bitstream(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The .npq names the bitstream; a symlink there would copy a file from elsewhere into the project (#202)."""
+    npq = _write_npq(tmp_path / "gowin")
+    (tmp_path / "base.fs").write_bytes(_FS)
+    (npq.parent / "base.fs").unlink()
+    (npq.parent / "base.fs").symlink_to(tmp_path / "base.fs")
+    result = _invoke_npq_build(tmp_path, monkeypatch, npq)
+    assert result.exit_code == 3, result.output
+    assert "symbolic link" in result.output
+    assert not (tmp_path / "base").exists()
+
+
+def test_build_refuses_a_symlinked_hwh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Copying through the symlink would hand push a file it refuses to read itself (#202)."""
+    (tmp_path / "vivado").mkdir()
+    (tmp_path / "vivado" / "design.hwh").symlink_to(tmp_path / "elsewhere.hwh")
+    result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, [], _BUILD_INPUT)
+    assert result.exit_code == 3, result.output
+    assert "symbolic link" in result.output
+    assert not (tmp_path / "my-design").exists()
+
+
+@pytest.mark.parametrize("rel", ["zcu104/pynq/design.hwh", "zcu104/pynq/manifest.yaml", "zcu104"])
+def test_build_does_not_write_through_a_symlink_in_the_output(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, rel: str
+) -> None:
+    out = tmp_path / "out"
+    victim = tmp_path / "victim"
+    victim.mkdir()
+    (victim / "pynq").mkdir()
+    (victim / "keep.txt").write_text("keep")
+    link = out / rel
+    link.parent.mkdir(parents=True)
+    link.symlink_to(victim if rel == "zcu104" else victim / "keep.txt")
+    result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", str(out)], _BUILD_INPUT)
+    assert result.exit_code == 3, result.output
+    assert sorted(p.name for p in victim.rglob("*")) == ["keep.txt", "pynq"]
+    assert (victim / "keep.txt").read_text() == "keep"
+
+
 def test_build_npq_refuses_an_oversized_file_before_reading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     npq = _write_npq(tmp_path / "gowin")
     npq.write_bytes(b" " * (MAX_NPQ_BYTES + 1))

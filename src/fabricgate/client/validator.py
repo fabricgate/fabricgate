@@ -34,13 +34,56 @@ def verify_digest(path: Path, expected_digest: str) -> bool:
 
 
 def is_single_filename(name: str) -> bool:
-    """Return True if *name* is one non-empty path segment (no absolute path, ``..`` or ``/``).
+    """Return True if *name* is one plain file name: no ``/`` or ``\\``, and not empty, ``.`` or ``..``.
 
-    Control and other non-printable characters are refused too: a manifest's file names
-    end up in terminal output and on disk.
+    The string is checked, not ``Path(name).parts``, which turns ``./a``, ``a/`` and ``a/.``
+    into ``a`` and on POSIX keeps ``..\\a`` as one part. Control and other non-printable
+    characters are refused too: a manifest's file names end up in terminal output and on disk.
     """
-    parts = Path(name).parts
-    return bool(name) and name.isprintable() and not Path(name).is_absolute() and ".." not in parts and len(parts) == 1
+    return name.isprintable() and name not in ("", ".", "..") and "/" not in name and "\\" not in name
+
+
+# Pull writes manifest.yaml and the deps/ and shell/ directories next to the artifacts.
+RESERVED_FILENAMES = frozenset({"manifest.yaml", "manifest.yml", "manifest.json", "deps", "shell"})
+
+
+def manifest_filename_problem(manifest: PlatformManifest) -> str | None:
+    """Return why the artifact and attestation bundle names of *manifest* cannot share one directory, or None.
+
+    A reserved name or a name used twice would overwrite another file on pull. Names are
+    compared case-insensitively, as a case-insensitive file system would.
+    """
+    names = [str(ref.file) for ref in artifact_refs(manifest)]
+    if manifest.attestation is not None:
+        names.append(manifest.attestation.bundle)
+    seen: set[str] = set()
+    for name in names:
+        key = name.casefold()
+        if key in RESERVED_FILENAMES:
+            return f"file name {name!r} is reserved"
+        if key in seen:
+            return f"file name {name!r} is used more than once"
+        seen.add(key)
+    return None
+
+
+def contained_file_problem(path: Path, base: Path) -> str | None:
+    """Return why *path* may not be read as a file of *base*, or None.
+
+    Refused: a symlink, a path that resolves outside *base* (through a symlinked
+    directory), and anything but a regular file. A missing *path* is reported too.
+    """
+    if path.is_symlink():
+        return f"{path} is a symbolic link"
+    try:
+        resolved = path.resolve(strict=True)
+    except (OSError, RuntimeError):  # RuntimeError: a symlink loop on Python 3.11
+        return f"{path} not found"
+    if not resolved.is_relative_to(base.resolve()):
+        return f"{path} is outside {base}"
+    if not resolved.is_file():
+        return f"{path} is not a regular file"
+    return None
 
 
 def artifact_refs(manifest: PlatformManifest) -> list[ArtifactRef | KernelModule]:

@@ -9,6 +9,12 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Changed
+
+- `fabricgate push` no longer follows symbolic links in the project: the index, `README.md`, a manifest, an artifact or the attestation bundle that is a symlink, resolves outside the project directory (through a symlinked directory) or is a directory exits 3 instead of uploading the file it points to. A Design Index that lists one `platform` twice (with different `shell_dependency` values) exits 3, since push sends one manifest per platform. `fabricgate build` likewise exits 3, writing nothing, when the HWH, `.npq` or bitstream it copies is a symlink, or when a file it would write is a symlink or resolves outside the output directory.
+- Artifact and attestation bundle file names must be plain file names: `./a.bit`, `a.bit/`, `a.bit/.` and names containing `\` are now refused like `../a.bit`. A manifest that names `manifest.yaml`, `manifest.yml`, `manifest.json`, `deps` or `shell`, or the same file twice (case-insensitive, the bundle included), is refused by `push` and `pull` (exit 3), as `pull` would write one file over another or over the manifest (client-behavior §10.3).
+- `fabricgate pull` writes everything to a staging directory inside the output directory and moves the files into place only after every digest and attestation check has passed: a failed pull leaves no file behind and keeps the files of an earlier pull, and a symlink at a destination is replaced instead of written through. `cosign verify-blob` now gets absolute paths, with the manifest after `--`. `fabricgate.client.puller.pull_design` raises `ValueError` for a namespace, design or version that is not a valid design ref.
+
 ## [0.7.0] - 2026-11-20
 
 ### Added
