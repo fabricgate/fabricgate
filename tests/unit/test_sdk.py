@@ -3764,6 +3764,7 @@ def test_list_remote_pages_through_all_results(monkeypatch: pytest.MonkeyPatch) 
     result = sdk_api.list_remote(namespace="alice", registry="http://test")
 
     assert len(result) == 101
+    assert result.total == 101  # complete
     assert result[-1].name == "alice/last"
     assert [c["page"] for c in _ListRemoteFakeClient.calls[1:]] == [1, 2]
 
@@ -3797,6 +3798,7 @@ def test_list_remote_stops_when_the_registry_ignores_page(monkeypatch: pytest.Mo
     result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
 
     assert len(result) == 100
+    assert result.total == 250  # stopped early: the CLI warns
     assert len(_SamePage.calls) == 1 + 2  # __init__, then pages 1 and 2
 
 
@@ -3821,6 +3823,7 @@ def test_list_remote_stops_at_the_page_limit(monkeypatch: pytest.MonkeyPatch) ->
     result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
 
     assert [d.name for d in result] == [f"alice/p{i}" for i in range(1, 6)]
+    assert result.total == 10**9  # stopped early: the CLI warns
     assert [c["page"] for c in _Endless.calls[1:]] == [1, 2, 3, 4, 5]
 
 

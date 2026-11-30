@@ -744,6 +744,8 @@ fabricgate/blink           1.0.0     zcu104/pynq +1         2026-03-17
 
 `--namespace` defaults to the authenticated user's namespace (derived from the stored credentials). `--namespace` without `--remote` is a usage error.
 
+Paging stops at a page that brings no new design, or after 1000 pages. If it stops before the registry's `total`, the designs collected so far are shown and stderr says `Showing 100 of 250 designs: paging stopped early (a page with no new design, or the page limit), so the list is incomplete.` The table and the `--json` array on stdout are unchanged, and the exit code stays 0.
+
 **Exit codes:**
 
 | Code | Condition |

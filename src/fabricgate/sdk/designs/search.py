@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fabricgate.client.registry_client import RegistryClient
 from fabricgate.models.api.responses import DesignSummary
-from fabricgate.models.cli import DesignInfo, SearchResult, SearchResults
+from fabricgate.models.cli import DesignInfo, RemoteDesigns, SearchResult, SearchResults
 from fabricgate.sdk._helpers import (
     ExitKind,
     SDKError,
@@ -85,7 +85,7 @@ def list_remote(
     namespace: str | None = None,
     registry: str = "https://registry.fabricgate.dev/api/v1",
     token: str | None = None,
-) -> list[DesignSummary]:
+) -> RemoteDesigns:
     """List every design published in a namespace (``fabricgate list --remote``).
 
     Without *namespace* the caller's own namespace is derived from the stored
@@ -93,6 +93,7 @@ def list_remote(
 
     The list can be partial: paging stops at a page with no new design or after
     1000 pages, so a registry that ignores ``page`` cannot repeat or run on forever.
+    ``len(result) < result.total`` tells that it stopped early.
     """
     # An explicit token needs no stored credentials, so a damaged store does not get in its way.
     creds = None if token else _stored_credentials(registry)
@@ -117,7 +118,7 @@ def list_remote(
             response = client.search_designs(namespace=ns, page=page, per_page=_LIST_PAGE_SIZE)
             if not _add_new(designs, response.designs) or len(designs) >= response.total:
                 break
-    return list(designs.values())
+    return RemoteDesigns(list(designs.values()), total=response.total)
 
 
 def info(
