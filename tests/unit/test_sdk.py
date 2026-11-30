@@ -741,12 +741,25 @@ def test_login_refuses_a_verification_uri_that_is_not_http(monkeypatch: pytest.M
 
 
 @pytest.mark.parametrize(
-    "value", [None, "soon", "", [], 0, -3, float("nan"), float("inf"), pytest.param(10**400, id="huge-int"), True]
+    "value",
+    [
+        None,
+        "soon",
+        "",
+        [],
+        0,
+        -3,
+        float("nan"),
+        float("inf"),
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(1e10, id="longer-than-the-code"),
+        True,
+    ],
 )
 def test_login_ignores_an_unusable_interval(
     monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], value: Any
 ) -> None:
-    """A non-numeric, non-positive or non-finite interval means the default, not a crash or a busy loop (#205)."""
+    """A non-numeric, non-positive, non-finite or too long interval means the default, not a crash (#205)."""
     _device_client(monkeypatch, interval=value)
     sdk_api.login(registry="https://example.com/api/v1")
     assert fake_clock == [5.0, 5.0]
@@ -763,7 +776,17 @@ def test_login_polls_at_most_once_a_second(
 
 
 @pytest.mark.parametrize(
-    "value", [None, "soon", 0, -3, float("nan"), float("inf"), pytest.param(10**400, id="huge-int")]
+    "value",
+    [
+        None,
+        "soon",
+        0,
+        -3,
+        float("nan"),
+        float("inf"),
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(1e12, id="longer-than-a-day"),
+    ],
 )
 def test_login_ignores_an_unusable_expires_in(
     monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], value: Any
@@ -774,6 +797,17 @@ def test_login_ignores_an_unusable_expires_in(
     with pytest.raises(sdk_api.SDKError, match="device code expired"):
         sdk_api.login(registry="https://example.com/api/v1")
     assert 1790 <= sum(fake_clock) <= 1800
+
+
+def test_login_keeps_polling_for_an_expires_in_of_a_day(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float]
+) -> None:
+    """The ceiling on expires_in does not cut a long but plausible device-code lifetime short (#205)."""
+    _device_client(monkeypatch, approve_after=None, interval=600, expires_in=86400)
+
+    with pytest.raises(sdk_api.SDKError, match="device code expired"):
+        sdk_api.login(registry="https://example.com/api/v1")
+    assert sum(fake_clock) == 86400
 
 
 def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyPatch) -> None:

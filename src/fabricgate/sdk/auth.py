@@ -54,15 +54,15 @@ def _parse_expires(expires: str | None) -> str | None:
     return dt.isoformat()
 
 
-def _positive_seconds(value: object, default: float) -> float:
-    """A positive, finite JSON number from the device response; *default* for anything else."""
+def _positive_seconds(value: object, default: float, limit: float) -> float:
+    """A positive JSON number up to *limit* from the device response; *default* for anything else."""
     if isinstance(value, bool) or not isinstance(value, int | float):
         return default
     try:
         seconds = float(value)
     except OverflowError:  # an integer too large for a float
         return default
-    return seconds if math.isfinite(seconds) and seconds > 0 else default
+    return seconds if math.isfinite(seconds) and 0 < seconds <= limit else default
 
 
 def _is_http_url(value: object) -> TypeGuard[str]:
@@ -143,10 +143,13 @@ def login(
                 code=ExitKind.INVALID,
             )
         device_code: str = device_resp["device_code"]
-        # At most one poll a second, whatever the server or the caller asks for.
-        interval = max(1.0, _positive_seconds(device_resp.get("interval"), poll_interval))
-        # Without a usable expires_in (RFC 8628 requires it) assume 1800 s, the lifetime in RFC 8628 §3.2's example.
-        deadline = time.monotonic() + _positive_seconds(device_resp.get("expires_in"), 1800.0)
+        # Without a usable expires_in (RFC 8628 requires it) assume 1800 s, the lifetime in RFC 8628 §3.2's example;
+        # over a day is not usable either, so polling always ends (and time.sleep never overflows).
+        lifetime = _positive_seconds(device_resp.get("expires_in"), 1800.0, limit=86400.0)
+        # At most one poll a second, whatever the server or the caller asks for; an interval past the lifetime
+        # would end the login before the first poll.
+        interval = max(1.0, _positive_seconds(device_resp.get("interval"), poll_interval, limit=lifetime))
+        deadline = time.monotonic() + lifetime
 
         if on_user_code is not None:
             on_user_code(verification_uri, user_code)
