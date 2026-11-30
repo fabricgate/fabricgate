@@ -96,14 +96,16 @@ def _save_creds_file(creds: dict[str, Credentials], path: Path) -> None:
 # ---- Public API ----
 
 
-def load_credentials(registry: str, path: Path | None = None) -> Credentials | None:
+def load_credentials(registry: str, path: Path | None = None, *, include_env: bool = True) -> Credentials | None:
     """Load credentials for *registry*.
 
     A non-empty ``FABRICGATE_TOKEN`` (an API key or any bearer token) wins over
     the stored credentials. Its scopes and expiry are known only to the
     registry, so ``scopes`` is empty and ``expires_at`` is a placeholder.
+    With ``include_env=False`` only the credentials stored for *registry* are
+    read: the variable is not tied to a registry.
     """
-    if token := os.getenv(TOKEN_ENV):
+    if include_env and (token := os.getenv(TOKEN_ENV)):
         return Credentials(
             registry=registry,
             token=token,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
@@ -75,7 +76,7 @@ class RegistryError(Exception):
             if error_code == "SHELL_NOT_FOUND":
                 return FailureKind.SHELL_NOT_FOUND
             return FailureKind.INVALID
-        if self.status_code in (400, 422, 429):
+        if self.status_code in (400, 413, 415, 422, 429):
             return FailureKind.INVALID
         if self.status_code >= 500:
             return FailureKind.INFRA
@@ -104,7 +105,9 @@ class NetworkError(RegistryError):
 
 
 class InvalidRegistryURLError(RegistryError):
-    """Raised when the registry URL (``--registry`` / ``FG_REGISTRY`` / config) cannot be used as a URL.
+    """Raised when the registry URL (``--registry`` / ``FG_REGISTRY`` / config) cannot be used.
+
+    Either it is not a URL, or it is plain ``http://`` to another host while a token would be sent.
 
     It is invalid configuration, not a transport failure: ``kind`` is ``FailureKind.INVALID``.
     """
@@ -134,6 +137,35 @@ class IncompatibleResponseError(RegistryError):
     @property
     def kind(self) -> FailureKind:
         return FailureKind.INVALID
+
+
+class ResponseTooLargeError(RegistryError):
+    """Raised when a download is larger than :data:`MAX_DOWNLOAD_BYTES`.
+
+    A limit, not a transport failure: ``kind`` is ``FailureKind.INVALID``.
+    """
+
+    def __init__(self, message: str) -> None:
+        self.status_code = 0
+        self.error = None
+        Exception.__init__(self, message)
+
+    @property
+    def kind(self) -> FailureKind:
+        return FailureKind.INVALID
+
+
+MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
+"""Largest artifact ``download_artifact`` accepts: the registry's default limit for an external artifact URL."""
+
+
+def _is_loopback(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def _incompatible_response(resp: httpx2.Response, expected: str, detail: str) -> IncompatibleResponseError:
@@ -290,6 +322,13 @@ class RegistryClient:
         except httpx2.InvalidURL as exc:
             # e.g. a typo in the port of --registry / FG_REGISTRY / config (not an OSError or HTTPError).
             raise InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}") from exc
+        url = self._client.base_url
+        if token and url.scheme == "http" and not _is_loopback(url.host):
+            self._client.close()
+            raise InvalidRegistryURLError(
+                f"Refusing to send credentials over plain http to {url.host}. "
+                "Use an https:// registry URL (plain http is allowed only for localhost)."
+            )
 
     def close(self) -> None:
         self._client.close()
@@ -382,7 +421,9 @@ class RegistryClient:
         *,
         on_progress: Callable[[int, int | None], None] | None = None,
     ) -> bytes:
-        """Download an artifact file (follows redirects).
+        """Download an artifact file (follows redirects, but not from https to plain http).
+
+        A body larger than :data:`MAX_DOWNLOAD_BYTES` raises :class:`ResponseTooLargeError`.
 
         *on_progress* is called with ``(bytes_received, total_bytes)`` before the
         body arrives and after each chunk; *total_bytes* is the Content-Length, or
@@ -392,24 +433,65 @@ class RegistryClient:
             f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/versions/{_seg(version)}"
             f"/platforms/{_seg(board_id)}/{_seg(runtime)}/artifacts/{_seg(filename)}"
         )
-        with _transport_errors(), self._client.stream("GET", path, follow_redirects=True) as resp:
-            if resp.status_code >= 400:
-                resp.read()
-                _raise_for_status(resp)
-            length = resp.headers.get("Content-Length")
-            total = int(length) if length is not None and length.isdigit() else None
+        with _transport_errors():
+            resp = self._client.send(self._client.build_request("GET", path), stream=True, follow_redirects=False)
+            try:
+                # Redirects are followed by hand so a hop from https to plain http is refused before it is
+                # requested; next_request already drops the Authorization header for another origin.
+                for _ in range(self._client.max_redirects):
+                    next_request = resp.next_request
+                    if next_request is None:
+                        break
+                    if resp.url.scheme == "https" and next_request.url.scheme != "https":
+                        # The host only: the URL may carry a presigned signature.
+                        raise NetworkError(
+                            f"Refusing a redirect from https to plain http ({next_request.url.host}) "
+                            f"while downloading {filename}."
+                        )
+                    resp.close()
+                    resp = self._client.send(next_request, stream=True, follow_redirects=False)
+                if 300 <= resp.status_code < 400:
+                    # A 3xx left here (no usable Location, or too many hops) is an error, never an empty artifact.
+                    # Not via _raise_for_status: it quotes Location, which here carries a presigned signature.
+                    raise NetworkError(
+                        f"Unexpected redirect from {resp.url.host} (HTTP {resp.status_code}) "
+                        f"while downloading {filename}. A proxy or login page may be answering."
+                    )
+                if not resp.is_success:
+                    resp.read()
+                    _raise_for_status(resp)
+                return self._read_artifact(resp, filename, on_progress)
+            finally:
+                resp.close()
+
+    @staticmethod
+    def _read_artifact(
+        resp: httpx2.Response, filename: str, on_progress: Callable[[int, int | None], None] | None
+    ) -> bytes:
+        too_large = ResponseTooLargeError(
+            f"{filename} is larger than {MAX_DOWNLOAD_BYTES} bytes; refusing to download it."
+        )
+        length = resp.headers.get("Content-Length")
+        total = int(length) if length is not None and length.isdigit() else None
+        if total is not None and total > MAX_DOWNLOAD_BYTES:
+            raise too_large
+        if on_progress is not None:
+            on_progress(0, total)
+        chunks: list[bytes] = []
+        size = 0
+        for chunk in resp.iter_bytes():
+            # Decoded bytes are counted, so a small compressed body cannot expand past the limit.
+            size += len(chunk)
+            if size > MAX_DOWNLOAD_BYTES:
+                raise too_large
+            chunks.append(chunk)
             if on_progress is not None:
-                on_progress(0, total)
-            chunks: list[bytes] = []
-            for chunk in resp.iter_bytes():
-                chunks.append(chunk)
-                if on_progress is not None:
-                    # Bytes on the wire, which is what Content-Length counts (also when compressed).
-                    on_progress(resp.num_bytes_downloaded, total)
-            if on_progress is not None:
-                # The last chunk on the wire can decode to nothing (a gzip trailer), so report the end once more.
+                # Bytes on the wire, which is what Content-Length counts (also when compressed).
                 on_progress(resp.num_bytes_downloaded, total)
-            return b"".join(chunks)
+        if on_progress is not None:
+            # The last chunk on the wire can decode to nothing (a gzip trailer), so report the end once more.
+            on_progress(resp.num_bytes_downloaded, total)
+        return b"".join(chunks)
 
     # ---- Auth ----
 
@@ -479,6 +561,11 @@ class RegistryClient:
         """
         if ticket.url is None:
             return
+        if self._client.base_url.scheme == "https" and not ticket.url.lower().startswith("https://"):
+            # The URL itself is not quoted: it carries a presigned signature.
+            raise NetworkError(
+                f"Refusing to upload {ticket.filename}: the registry handed out a URL that is not https."
+            )
         try:
             resp = httpx2.put(
                 ticket.url,
@@ -492,7 +579,8 @@ class RegistryClient:
         except (httpx2.HTTPError, OSError) as exc:
             # ``httpx2.put`` builds its own client, so it can hit the same OSError as ``__init__``.
             raise NetworkError(f"Network error uploading {ticket.filename}: {exc}") from exc
-        if resp.status_code >= 400:
+        if not resp.is_success:
+            # httpx2.put does not follow redirects, so a 3xx means nothing was stored.
             # 400 BadDigest means the bytes did not match the signed digest.
             raise NetworkError(
                 f"Upload of {ticket.filename} failed with {resp.status_code}: {resp.text[:200]}",

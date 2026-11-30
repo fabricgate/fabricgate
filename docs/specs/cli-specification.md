@@ -882,6 +882,7 @@ fabricgate push ./my-design/ --token fgk_Abc123...
 > `~/.fabricgate/credentials.json` に保存した資格情報より優先して `Authorization: Bearer` に使う
 > （空文字は未設定と同じ扱い）。値はログ・`--json` 出力・エラーメッセージに出さない。
 > `search` / `info` / `stats` / `diff` / `watch` / `license-check` は資格情報を使わない。
+> `pull` はこの変数を送らず、その registry 用に `fabricgate login` で保存した資格情報があればそれだけを送る。
 >
 > キーのスコープは CLI からは分からないため、`list --remote` / `quota` で `--namespace` を省略すると
 > namespace を決められず失敗する（exit 1）。`--namespace` を指定する。

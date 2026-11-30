@@ -824,6 +824,24 @@ def test_list_text_output(monkeypatch, tmp_path: Path) -> None:
     assert "xilinx/axi-dma-demo" in result.output
 
 
+def test_list_reports_an_unreadable_cache_index_with_exit_4(tmp_path: Path) -> None:
+    """#203: an index that cannot be read (here a directory) is a local I/O failure, not a traceback."""
+    (tmp_path / "index.json").mkdir()
+    result = CliRunner().invoke(main, ["--cache-dir", str(tmp_path), "list"])
+    assert result.exit_code == 4
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "index.json" in result.output
+
+
+def test_a_token_is_not_sent_to_a_plain_http_registry(monkeypatch) -> None:
+    """#203: refused before connecting (exit 3), and the token is not echoed. ``.invalid`` never resolves."""
+    monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_not_a_real_key")
+    result = CliRunner().invoke(main, ["--registry", "http://registry.invalid/api/v1", "quota", "--namespace", "ns"])
+    assert result.exit_code == 3
+    assert "plain http" in result.output
+    assert "fgk_not_a_real_key" not in result.output
+
+
 def test_list_json_output(monkeypatch, tmp_path: Path) -> None:
     from fabricgate.models.cli import CacheIndex
 

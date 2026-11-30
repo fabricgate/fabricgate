@@ -196,6 +196,8 @@ class _FetchedManifest:
     manifest: PlatformManifest
     fetch: Callable[..., bytes]
     kind: str
+    digest: str
+    """``sha256:<hex>`` of the manifest bytes as received."""
 
 
 def _fetch_manifest(
@@ -209,16 +211,26 @@ def _fetch_manifest(
     *,
     signer: AttestationSigner | None,
     kind: str = "",
+    expected_digest: str | None = None,
 ) -> _FetchedManifest:
     """Fetch one platform's manifest into *dest* and, with *signer*, check its attestation.
 
     *kind* (``""``, ``"dependency"`` or ``"shell"``) only prefixes error messages.
-    The manifest is parsed before it is written, so a broken one leaves nothing on disk.
+    The manifest is parsed and checked before it is written, so a broken one leaves nothing on disk:
+    it must name the requested design and runtime (not its board: generic fallback serves another
+    board's build), and with *expected_digest* its bytes must hash to it.
     """
     prefix = f"{kind} " if kind else ""
     ref = f"{namespace}/{design}:{version}"
     manifest_bytes = client.get_platform_manifest_bytes(namespace, design, version, board, runtime)
     manifest = parse_platform_manifest(manifest_bytes.decode("utf-8"))
+    if str(manifest.design_ref) != ref or manifest.runtime != runtime:
+        raise IntegrityError(
+            f"{prefix}manifest {ref} is for {manifest.design_ref} ({manifest.runtime}), expected {ref} ({runtime})"
+        )
+    digest = f"sha256:{hashlib.sha256(manifest_bytes).hexdigest()}"
+    if expected_digest is not None and digest != expected_digest:
+        raise IntegrityError(f"{prefix}manifest {ref} does not match the registry's digest for {board}/{runtime}")
     for artifact in artifact_refs(manifest):
         # Before anything is written or fetched, so a manifest naming a path outside dest stops the pull here.
         _validate_artifact_filename(str(artifact.file), context=f"{prefix}manifest")
@@ -234,7 +246,7 @@ def _fetch_manifest(
             expected_ref=ref,
             expected_runtime=runtime,
         )
-    return _FetchedManifest(ref, dest, manifest, fetch, kind)
+    return _FetchedManifest(ref, dest, manifest, fetch, kind, digest)
 
 
 def _download_artifacts(
@@ -455,23 +467,26 @@ def _check_dependencies(
     constraint its version satisfies and the platform it was served for, and then its own
     declarations count too. A declaration without ``platform`` means the root's platform, as
     the registry resolves it (not the declaring manifest's). The registry resolves one version
-    per design, so a name that comes twice is rejected.
+    per design, so a name that comes twice is rejected, and every declaration of a name must
+    accept the one version and platform returned (a diamond cannot hide a platform mismatch).
     """
     names = [str(dep.name) for dep, _ in deps]
     if duplicates := sorted({name for name in names if names.count(name) > 1}):
         raise AttestationError(f"The registry returned more than one version of {', '.join(duplicates)}.")
 
+    def wanted_platform(d: Dependency) -> str:
+        return str(d.platform) if d.platform is not None else root_platform
+
     def declares(d: Dependency, dep: ResolvedDependency) -> bool:
-        platform = str(d.platform) if d.platform is not None else root_platform
         return (
             str(d.name) == str(dep.name)
-            and str(dep.platform) == platform
+            and str(dep.platform) == wanted_platform(d)
             and _satisfies(str(dep.resolved_version), d.version)
         )
 
     declared = list(root.dependencies)
     pending = list(deps)
-    accepted: dict[str, str] = {}
+    accepted: dict[str, tuple[str, str]] = {}
     progress = True
     while pending and progress:
         progress = False
@@ -479,22 +494,29 @@ def _check_dependencies(
             dep = item[0]
             if any(declares(d, dep) for d in declared):
                 pending.remove(item)
-                accepted[str(dep.name)] = str(dep.resolved_version)
+                accepted[str(dep.name)] = (str(dep.resolved_version), str(dep.platform))
                 declared.extend(item[1].manifest.dependencies)
                 progress = True
     if pending:
         refs = ", ".join(f"{fetched.ref} ({dep.platform})" for dep, fetched in pending)
         raise AttestationError(f"The registry returned dependencies that no signed manifest declares: {refs}")
     for d in declared:
-        version = accepted.get(str(d.name))
-        if version is None:
+        resolved = accepted.get(str(d.name))
+        if resolved is None:
             if not d.optional:
                 raise AttestationError(
                     f"A signed manifest needs {d.name} {d.version}, but the registry did not return it."
                 )
-        elif not _satisfies(version, d.version):
+            continue
+        version, platform = resolved
+        if not _satisfies(version, d.version):
             raise AttestationError(
                 f"A signed manifest needs {d.name} {d.version}, but the registry returned {version}."
+            )
+        if platform != wanted_platform(d):
+            raise AttestationError(
+                f"A signed manifest needs {d.name} {d.version} for {wanted_platform(d)}, "
+                f"but the registry returned it for {platform}."
             )
 
 
@@ -575,14 +597,35 @@ def pull_design(
     # downloaded, so with --verify-attestation nothing the signed manifests do not declare is written.
     root: _FetchedManifest | None = None
     root_manifest: PlatformManifest | None = None
+    # The registry's digest for a version published before it checked index digests can be stale,
+    # so --no-verify skips this check as well.
+    root_digest = str(selected.digest) if verify_digests else None
     if not deps_only:
-        root = _fetch_manifest(client, namespace, design, version, board_id, runtime, target_dir, signer=signer)
+        root = _fetch_manifest(
+            client,
+            namespace,
+            design,
+            version,
+            board_id,
+            runtime,
+            target_dir,
+            signer=signer,
+            expected_digest=root_digest,
+        )
         root_manifest = root.manifest
     elif signer is not None:
         # --deps-only skips the root, but its signed manifest says which dependencies are expected.
         with tempfile.TemporaryDirectory() as scratch:
             root_manifest = _fetch_manifest(
-                client, namespace, design, version, board_id, runtime, Path(scratch), signer=signer
+                client,
+                namespace,
+                design,
+                version,
+                board_id,
+                runtime,
+                Path(scratch),
+                signer=signer,
+                expected_digest=root_digest,
             ).manifest
 
     deps = (
@@ -634,12 +677,12 @@ def pull_design(
             reason = f": {shell_info.yanked_reason}" if shell_info.yanked_reason else ""
             shell_yanked_warning = f"Shell {shell_ref} is yanked{reason}"
 
-    if cache_path is not None and not deps_only:
+    if cache_path is not None and root is not None:  # root is None only with --deps-only
         cache.store(
             version_detail.name,
             version_detail.version,
             selected.platform,
-            selected.digest,
+            root.digest,  # what was received, which --no-verify did not compare with selected.digest
             target_dir,
             cache_path,
         )
