@@ -90,6 +90,9 @@ def list_remote(
 
     Without *namespace* the caller's own namespace is derived from the stored
     credentials; if none are stored the failure kind is ``PERMISSION``.
+
+    The list can be partial: paging stops at a page with no new design or after
+    1000 pages, so a registry that ignores ``page`` cannot repeat or run on forever.
     """
     # An explicit token needs no stored credentials, so a damaged store does not get in its way.
     creds = None if token else _stored_credentials(registry)

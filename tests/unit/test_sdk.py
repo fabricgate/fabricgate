@@ -3749,7 +3749,7 @@ def test_list_remote_lists_a_design_once_when_pages_overlap(monkeypatch: pytest.
 
 
 def test_list_remote_stops_when_the_registry_ignores_page(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A registry that serves page 1 for every page number must not be asked forever (#205)."""
+    """A registry that serves page 1 for every page number: stop at the page with no new design, no repeats (#205)."""
 
     class _SamePage(_ListRemoteFakeClient):
         def search_designs(self, **kwargs: Any) -> SearchResponse:
