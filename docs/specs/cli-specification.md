@@ -1288,23 +1288,25 @@ Yanking 2 versions of community/fft-accel ...
 バージョンを deprecated（非推奨）状態に設定・解除する。
 
 ```
-fabricgate deprecate <design-ref> [<version>...] --message <text> [--successor <design-ref>]
+fabricgate deprecate <design-ref> [<version>...] --message <text> [--successor <version>]
 fabricgate deprecate --undo <design-ref> [<version>...]
 ```
 
 複数バージョンの処理順と途中で失敗したときの扱いは yank（§3.12）と同じ。エラーメッセージの末尾には `(... were deprecated before this error)`（`--undo` では `undeprecated`）と書く。
+
+`--successor` には同じ design の後継バージョン（`X.Y.Z`）を書く。API の `DeprecateRequest.successor` が SemVer のため、design-ref（`community/fft-accel:2.0.0`）は Invalid（3）になり、registry には何も送らない。
 
 **Behavior:**
 
 ```
 $ fabricgate deprecate community/fft-accel:1.0.0 \
     --message "Upgrade to 2.0.0" \
-    --successor community/fft-accel:2.0.0
+    --successor 2.0.0
 
 Deprecating community/fft-accel:1.0.0 ...
   ✓ deprecated  community/fft-accel:1.0.0
   Message: Upgrade to 2.0.0
-  Successor: community/fft-accel:2.0.0
+  Successor: 2.0.0
 
 $ fabricgate deprecate --undo community/fft-accel:1.0.0
 
@@ -1316,7 +1318,7 @@ Undeprecating community/fft-accel:1.0.0 ...
 - 0: Success
 - 1: Design / version not found
 - 2: Permission error（未認証 / 401 / 403）
-- 3: Invalid（不正な design-ref / semver、50 バージョン超）
+- 3: Invalid（不正な design-ref / semver / `--successor`、50 バージョン超）
 - 4: Network error / server 5xx
 
 > 注: `--message` の省略（空白だけの値も含む）、`--undo` と `--message` / `--successor` の同時指定は Click の usage error（exit 2）になる。これは終了コード標準（意味論カテゴリ）とは別レイヤーの引数エラーである。SDK の `deprecate()` を空の `message` で呼んだ場合は Invalid（3）になる。

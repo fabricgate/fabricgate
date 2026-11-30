@@ -2131,7 +2131,7 @@ _DEPRECATE_SINGLE = [
         version="1.0.0",
         deprecated=True,
         deprecation_message="Upgrade to 2.0.0",
-        successor="alice/counter:2.0.0",
+        successor="2.0.0",
     ),
 ]
 
@@ -2160,13 +2160,13 @@ def test_deprecate_single_version_text(monkeypatch) -> None:
             "--message",
             "Upgrade to 2.0.0",
             "--successor",
-            "alice/counter:2.0.0",
+            "2.0.0",
         ],
     )
     assert result.exit_code == 0
     assert "deprecated" in result.output
     assert "Message: Upgrade to 2.0.0" in result.output
-    assert "Successor: alice/counter:2.0.0" in result.output
+    assert "Successor: 2.0.0" in result.output
 
 
 def test_deprecate_json_output(monkeypatch) -> None:
