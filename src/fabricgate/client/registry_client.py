@@ -6,6 +6,7 @@ import functools
 import ipaddress
 import json
 import logging
+import re
 import ssl
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -192,6 +193,13 @@ every character escaped.
 
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 """How much of an error response the client reads; a longer body is not an error envelope."""
+
+_STORAGE_ERROR_CODE = re.compile(rb"(?:\xef\xbb\xbf)?(?:<\?xml[^>]*>)?\s*<Error>\s*<Code>([A-Za-z0-9]{1,64})</Code>")
+"""The error code in storage's XML answer to an upload (S3's ``<Code>``), the only part of that answer shown.
+
+Matched from the start of the answer: only a ``<Code>`` that is the first element in the root ``<Error>`` counts, not
+one in a comment, a CDATA section or another element, which can quote the request.
+"""
 
 RESPONSE_READ_SECONDS = 120.0
 """How long the client waits for and reads a JSON response, Platform Manifest or error body, or storage's answer to
@@ -981,15 +989,23 @@ class RegistryClient:
             ):
                 if resp.is_success:
                     return
-                # Only the start of the error is shown: read a bounded prefix, never an endless body.
-                detail = _read_prefix(resp, _MAX_ERROR_BODY_BYTES).decode(errors="replace")
+                # Read a bounded prefix, never an endless body, and cut it at the limit: a chunk can run past it.
+                # Only the code is shown: an S3 error can carry the access key ID and the string that was signed.
+                code = _STORAGE_ERROR_CODE.match(_read_prefix(resp, _MAX_ERROR_BODY_BYTES)[:_MAX_ERROR_BODY_BYTES])
+        except (httpx2.InvalidURL, UnicodeError):
+            # A lone surrogate fails as a UnicodeError, and a host IDNA cannot encode only when connecting.
+            # Not quoted: httpx2's text can quote a part of the URL, which carries a presigned signature.
+            failure = NetworkError(
+                f"Refusing to upload {ticket.filename}: the registry handed out a URL that is not valid."
+            )
         except (httpx2.HTTPError, OSError) as exc:
             # Building the storage client can hit the same OSError as ``__init__``.
             failure = _network_error(exc, f" uploading {ticket.filename}")
         else:
             # The storage client does not follow redirects, so a 3xx means nothing was stored.
             # 400 BadDigest means the bytes did not match the signed digest.
-            failure = NetworkError(f"Upload of {ticket.filename} failed with {resp.status_code}: {detail[:200]}")
+            message = f"Upload of {ticket.filename} failed with {resp.status_code}"
+            failure = NetworkError(f"{message}: {code[1].decode()}" if code else message)
         raise failure from None
 
     def publish_version(
