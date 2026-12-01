@@ -9,11 +9,15 @@ from pathlib import Path
 
 import click
 import yaml
+from pydantic import TypeAdapter, ValidationError
 
 from fabricgate.cli.exit_codes import exit_with, sdk_errors
 from fabricgate.cli.formatting import sanitize
 from fabricgate.client.errors import FailureKind
+from fabricgate.models.common import PlatformId
 from fabricgate.sdk import api as sdk_api
+
+_PLATFORM_ID_ADAPTER: TypeAdapter[str] = TypeAdapter(PlatformId)
 
 
 @dataclass
@@ -68,6 +72,15 @@ def _family_from_custom_board(board_id: str) -> str:
     """``custom-{device_family}-{package}`` (or ``custom-{device_family}``) → device family."""
     rest = board_id.removeprefix("custom-")
     return rest.rsplit("-", 1)[0] if "-" in rest else rest
+
+
+def _is_board_id(board_id: str) -> bool:
+    """Check *board_id* as the SDK checks a board override: as the part before the "/" of a platform ID."""
+    try:
+        _PLATFORM_ID_ADAPTER.validate_python(f"{board_id}/runtime")
+    except ValidationError:
+        return False
+    return True
 
 
 def _handle_promotion_prompt(
@@ -178,7 +191,13 @@ def push_cmd(
         (family,) = families
         targets = [f"generic-{family}/{info.runtime}" for info in custom]
         existing = {f"{info.board_id}/{info.runtime}" for info in infos if not info.board_id.startswith("custom-")}
-        if len(set(targets)) < len(targets) or existing & set(targets):
+        # The SDK refuses such a board override, so it is not offered (a manifest's device_family is unchecked).
+        if not _is_board_id(f"generic-{family}"):
+            if auto_yes:
+                click.echo(sanitize(f"--yes cannot promote: generic-{family} is not a valid board ID"), err=True)
+                exit_with(FailureKind.GENERIC)
+            promotable = False
+        elif len(set(targets)) < len(targets) or existing & set(targets):
             if auto_yes:
                 click.echo("--yes cannot promote: two platforms would share one generic-* platform", err=True)
                 exit_with(FailureKind.GENERIC)
