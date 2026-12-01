@@ -1478,11 +1478,21 @@ def test_collect_artifacts_does_not_warn_on_a_device_family_the_board_db_lists(
     assert _collect_family_project(tmp_path, caplog) == ""
 
 
+@pytest.mark.parametrize(
+    "custom_db",
+    [
+        "boards: [\n",
+        # #257: a family not in board ID form makes the Board DB refuse the whole file.
+        "version: fabricgate-boarddb/v1\nboards:\n"
+        "  - {board_id: my-board, display_name: Mine, device_family: XC7Z02}\n",
+    ],
+    ids=["yaml", "family"],
+)
 def test_collect_artifacts_skips_the_family_check_with_a_damaged_board_db(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, custom_db: str
 ) -> None:
     """The check is advice: an unreadable custom.yaml does not stop the push (pull's fallback ignores it too)."""
-    _family_project(tmp_path, "xc7z02", monkeypatch, custom_db="boards: [\n")
+    _family_project(tmp_path, "xc7z02", monkeypatch, custom_db=custom_db)
     assert _collect_family_project(tmp_path, caplog) == ""
 
 

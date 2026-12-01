@@ -19,6 +19,8 @@ CLI にバンドルされる `official.yaml` とユーザーが管理する `cus
 `official.yaml` は CLI パッケージに同梱し、CLI のアップデート時に更新される。
 ネットワーク接続なしで利用可能。`custom.yaml` は存在しない場合はスキップする。
 
+どちらかのファイルが §9 の規則に違反していれば、Board DB 全体を読み込まない（違反したエントリだけを飛ばすことはしない）。そのとき `fabricgate build` はエラー（exit 4、`Board DB load failed: ...`）で止まり、`fabricgate push` は `device_family` の綴りの確認（platform-manifest-schema.md §2.10）を、`fabricgate pull` と `fabricgate watch --platform` はファミリフォールバック（client-behavior.md §6）を、`fabricgate info` はボードの表示名を省く。
+
 ## 3. YAML スキーマ
 
 ```yaml
@@ -31,7 +33,7 @@ boards:
     vendor: <string>            # 省略可: ベンダー名
     boardpart: <string>         # 省略可: Vivado Board Store の BOARDPART 文字列
     device: <string>            # 省略可: デバイスパート (generic-* は省略可)
-    device_family: <string>     # 必須: デバイスファミリ (xczu7ev, xc7z020, rp2040 等)
+    device_family: <string>     # 必須: デバイスファミリ (xczu7ev, xc7z020, rp2040 等)。board_id と同じ形 (§3.2)
     pynq_supported: <bool>      # 省略可: PYNQ がサポートするボードか (default: false)
     virtual: <bool>             # 省略可: 仮想ボードか (default: false)
     category: generic | custom  # 省略可: 仮想ボードのカテゴリ
@@ -61,6 +63,8 @@ boards:
 | AMD / Xilinx | デバイスパートからパッケージと速度グレードを除き、小文字にする | `xczu7ev-ffvc1156-2-e` → `xczu7ev` |
 | Gowin | Apicula(chipdb)のデバイス名を小文字にする(`-C` の有無もそれに従う) | `GW1NR-LV9QN88PC6/I5` → `gw1n-9c`, `GW1NSR-LV4CQN48PC6/I5` → `gw1ns-4` |
 | その他 | ベンダーのデバイス名からパッケージを除き、小文字にする | `ice40up5k-sg48` → `ice40up5k` |
+
+`device_family` は `board_id` と同じ正規表現 `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` に準拠する。`generic-{device_family}` を board ID にするため、また `fabricgate build` がこの値を Platform Manifest の `device_family` にそのまま書くため（platform-manifest-schema.md §2.10）。
 
 ## 4. 実ボードの例
 
@@ -202,6 +206,7 @@ CLI が `board_id` を解決する順序:
 |---|---|
 | `BOARD_ID_FORMAT` | `board_id` が `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` に準拠すること |
 | `DEVICE_FAMILY_REQUIRED` | `device_family` が必須フィールドであること |
+| `DEVICE_FAMILY_FORMAT` | `device_family` が `board_id` と同じ `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` に準拠すること |
 | `VIRTUAL_CATEGORY_REQUIRED` | `virtual: true` の場合 `category` が `generic` または `custom` であること |
 | `GENERIC_NO_BOARDPART` | `category: generic` のエントリに `boardpart` を設定しないこと |
 | `DUPLICATE_BOARD_ID` | 同一ファイル内で `board_id` の重複がないこと（`official.yaml` と `custom.yaml` 間の重複は `custom` 優先） |

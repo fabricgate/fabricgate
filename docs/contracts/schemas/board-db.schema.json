@@ -49,6 +49,7 @@
           "title": "Device"
         },
         "device_family": {
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
           "title": "Device Family",
           "type": "string"
         },

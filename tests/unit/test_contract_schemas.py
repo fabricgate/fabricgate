@@ -227,3 +227,12 @@ def test_board_db_rejects_bad_board_id() -> None:
     data["boards"][0]["board_id"] = "Bad_ID"  # uppercase/underscore violate the pattern
     errors = list(Draft202012Validator(_schema("board-db.schema.json")).iter_errors(data))
     assert errors
+
+
+@pytest.mark.parametrize("family", ["XCZU7EV", "xczu_7ev", "xczu7ev-", ""])
+def test_board_db_rejects_a_device_family_that_is_not_in_board_id_form(family: str) -> None:
+    """#257: the same form as a Platform Manifest's device_family (#243)."""
+    data = _bundled_board_db()
+    data["boards"][0]["device_family"] = family
+    errors = list(Draft202012Validator(_schema("board-db.schema.json")).iter_errors(data))
+    assert errors
