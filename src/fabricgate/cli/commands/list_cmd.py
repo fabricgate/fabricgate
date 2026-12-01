@@ -62,6 +62,14 @@ def _list_remote(obj: dict[str, object], namespace: str | None) -> None:
     with sdk_errors():
         designs = sdk_api.list_remote(namespace=namespace, registry=str(obj["registry"]))
 
+    if len(designs) < designs.total:
+        # On stderr, so the table and the --json list stay as they are.
+        click.echo(
+            f"Showing {len(designs)} of {designs.total} designs: paging stopped early "
+            "(a page with no new design, or the page limit), so the list is incomplete.",
+            err=True,
+        )
+
     if obj["json"]:
         click.echo(json.dumps([d.model_dump(mode="json") for d in designs], indent=2))
         return

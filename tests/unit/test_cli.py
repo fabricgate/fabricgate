@@ -33,6 +33,7 @@ from fabricgate.models.cli import (
     NamespaceStatsInfo,
     PullResult,
     PushResult,
+    RemoteDesigns,
     SearchResult,
     SearchResults,
     StatsSeriesItem,
@@ -889,23 +890,26 @@ def test_list_appears_in_help() -> None:
     assert "list" in result.output
 
 
-def _remote_entries() -> list[DesignSummary]:
-    return [
-        DesignSummary(
-            name="fabricgate/blink",
-            latest_version="1.0.0",
-            platforms=["xczu7ev/pynq", "xczu7ev/linux-fpgamgr"],
-            tags=[],
-            updated_at=datetime(2026, 3, 17, 12, 0, tzinfo=UTC),
-        ),
-        DesignSummary(
-            name="fabricgate/uart",
-            latest_version="0.2.0",
-            platforms=["xc7z020/pynq"],
-            tags=[],
-            updated_at=datetime(2026, 3, 10, tzinfo=UTC),
-        ),
-    ]
+def _remote_entries() -> RemoteDesigns:
+    return RemoteDesigns(
+        [
+            DesignSummary(
+                name="fabricgate/blink",
+                latest_version="1.0.0",
+                platforms=["xczu7ev/pynq", "xczu7ev/linux-fpgamgr"],
+                tags=[],
+                updated_at=datetime(2026, 3, 17, 12, 0, tzinfo=UTC),
+            ),
+            DesignSummary(
+                name="fabricgate/uart",
+                latest_version="0.2.0",
+                platforms=["xc7z020/pynq"],
+                tags=[],
+                updated_at=datetime(2026, 3, 10, tzinfo=UTC),
+            ),
+        ],
+        total=2,
+    )
 
 
 def test_list_remote_text_output(monkeypatch) -> None:
@@ -924,6 +928,24 @@ def test_list_remote_text_output(monkeypatch) -> None:
     assert lines[0].split() == ["DESIGN", "VERSION", "PLATFORMS", "PUBLISHED"]
     assert lines[1].split() == ["fabricgate/blink", "1.0.0", "xczu7ev/pynq", "+1", "2026-03-17"]
     assert lines[2].split() == ["fabricgate/uart", "0.2.0", "xc7z020/pynq", "2026-03-10"]
+    assert "Showing" not in result.stderr
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_list_remote_says_when_paging_stopped_early(monkeypatch, json_output: bool) -> None:
+    """#205: the note goes to stderr, so the table and the --json list stay as they are."""
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.list_cmd.sdk_api.list_remote",
+        lambda **_kw: RemoteDesigns(_remote_entries(), total=250),
+    )
+    args = ["list", "--remote", "--namespace", "fabricgate"]
+    result = CliRunner().invoke(main, ["--json", *args] if json_output else args)
+    assert result.exit_code == 0, result.output
+    assert "Showing 2 of 250 designs: paging stopped early" in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert "Showing" not in result.stdout
+    if json_output:
+        assert [d["name"] for d in json.loads(result.stdout)] == ["fabricgate/blink", "fabricgate/uart"]
 
 
 def test_list_remote_json_output(monkeypatch) -> None:
@@ -937,7 +959,9 @@ def test_list_remote_json_output(monkeypatch) -> None:
 
 
 def test_list_remote_empty(monkeypatch) -> None:
-    monkeypatch.setattr("fabricgate.cli.commands.list_cmd.sdk_api.list_remote", lambda **_kw: [])
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.list_cmd.sdk_api.list_remote", lambda **_kw: RemoteDesigns([], total=0)
+    )
     runner = CliRunner()
     result = runner.invoke(main, ["list", "--remote", "--namespace", "fabricgate"])
     assert result.exit_code == 0
@@ -1644,6 +1668,21 @@ def test_token_list_shows_revoked_and_expired_status(monkeypatch) -> None:
     assert " active " in lines["live"]
     assert " revoked " in lines["gone"]
     assert " expired " in lines["old"]
+
+
+def test_token_list_reads_an_expiry_without_offset_as_utc(monkeypatch) -> None:
+    """#205: a registry timestamp without an offset must not crash the comparison with now (TypeError)."""
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    items = [
+        TokenInfo(id=1, name="old", scopes=["public:read"], created_at=created, expires_at=datetime(2026, 1, 2)),
+        TokenInfo(id=2, name="live", scopes=["public:read"], created_at=created, expires_at=datetime(2999, 1, 1)),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.token.sdk_api.token_list", lambda **_kwargs: items)
+    result = CliRunner().invoke(main, ["token", "list"])
+    assert result.exit_code == 0, result.output
+    lines = {line.split()[1]: line for line in result.output.splitlines()[1:]}
+    assert " expired " in lines["old"]
+    assert " active " in lines["live"]
 
 
 def test_token_list_json_output(monkeypatch) -> None:
@@ -3828,15 +3867,18 @@ def _evil_outputs() -> list[tuple[str, str, object, list[str]]]:
         (
             "list_cmd.sdk_api.list_remote",
             "list",
-            [
-                DesignSummary.model_construct(
-                    name=_EVIL,
-                    latest_version=_EVIL,
-                    platforms=[_EVIL, _EVIL],
-                    tags=[],
-                    updated_at=datetime(2026, 3, 17, tzinfo=UTC),
-                )
-            ],
+            RemoteDesigns(
+                [
+                    DesignSummary.model_construct(
+                        name=_EVIL,
+                        latest_version=_EVIL,
+                        platforms=[_EVIL, _EVIL],
+                        tags=[],
+                        updated_at=datetime(2026, 3, 17, tzinfo=UTC),
+                    )
+                ],
+                total=1,
+            ),
             ["list", "--remote", "--namespace", "ns"],
         ),
         (

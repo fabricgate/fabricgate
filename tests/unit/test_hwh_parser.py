@@ -795,8 +795,10 @@ class TestBuildCmdBoardResolution:
         [
             ([_AXI_IFACE, _HDMI_IFACE], "2 interface(s), 1 AXI, board-specific: hdmi_rtl"),
             ([_HDMI_IFACE], "1 interface(s), board-specific: hdmi_rtl"),
+            # #205: a VLNV without ":" is shown whole, not an IndexError.
+            ([ParsedInterface(name="hdmi_out", vlnv="hdmi_rtl")], "1 interface(s), board-specific: hdmi_rtl"),
         ],
-        ids=["axi-and-hdmi", "hdmi-only"],
+        ids=["axi-and-hdmi", "hdmi-only", "vlnv-without-colons"],
     )
     def test_reports_the_interface_summary(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interfaces: list[ParsedInterface], summary: str
@@ -929,6 +931,8 @@ class TestBuildOutputIsPushable:
     def test_hwh_already_in_place_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """Building again from the HWH build copied must not fail on copying it onto itself."""
         assert _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, [], _BUILD_INPUT).exit_code == 0
+        # Not a TTY: an existing index would not be overwritten (#205).
+        (tmp_path / "my-design" / "fabricgate-index.yaml").unlink()
         copied = tmp_path / "my-design" / "zcu104" / "pynq" / "design.hwh"
         # The patches from the first run are still active.
         result = CliRunner().invoke(build_cmd, [str(tmp_path / "vivado"), "--hwh", str(copied)], input=_BUILD_INPUT)
@@ -942,11 +946,58 @@ class TestBuildOutputIsPushable:
         out = tmp_path / "vivado" / "out"
         assert _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", str(out)], _BUILD_INPUT).exit_code == 0
         assert (out / "zcu104" / "pynq" / "design.hwh").exists()
-        # Not a TTY: two HWH files would be an error.
+        # Not a TTY: two HWH files would be an error, and an existing index would not be overwritten (#205).
+        (out / "fabricgate-index.yaml").unlink()
         result = CliRunner().invoke(build_cmd, [str(tmp_path / "vivado"), "--output", str(out)], input=_BUILD_INPUT)
         assert result.exit_code == 0, result.output
         assert "Found: vivado/design.hwh\n" in result.output
         assert "out/zcu104" not in result.output.split("Parsing HWH")[0]
+
+    def test_existing_index_is_not_overwritten_without_a_tty(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#205: a second build into the same folder would drop the first build's platform from the index."""
+        index = tmp_path / "out" / "fabricgate-index.yaml"
+        index.parent.mkdir()
+        index.write_text("earlier build\n")
+
+        result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", "out"], _BUILD_INPUT)
+
+        assert result.exit_code == 1, result.output
+        assert "already exists" in result.output
+        assert index.read_text() == "earlier build\n"
+        assert not (tmp_path / "out" / "zcu104").exists()
+
+    @pytest.mark.parametrize(("answer", "exit_code"), [("y", 0), ("n", 1), ("", 1)])
+    def test_existing_index_is_overwritten_only_when_confirmed(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, answer: str, exit_code: int
+    ) -> None:
+        index = tmp_path / "out" / "fabricgate-index.yaml"
+        index.parent.mkdir()
+        index.write_text("earlier build\n")
+        monkeypatch.setattr("fabricgate.cli.commands.build._stdin_is_tty", lambda: True)
+
+        result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", "out"], _BUILD_INPUT + answer + "\n")
+
+        assert result.exit_code == exit_code, result.output
+        assert "Overwrite?" in result.output
+        if exit_code == 0:
+            assert load_design_index(tmp_path / "out")[0].name == "myns/my-design"
+        else:
+            assert "Aborted." in result.output
+            assert index.read_text() == "earlier build\n"
+            assert not (tmp_path / "out" / "zcu104").exists()
+
+    def test_dry_run_with_an_existing_index_does_not_ask(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        index = tmp_path / "out" / "fabricgate-index.yaml"
+        index.parent.mkdir()
+        index.write_text("earlier build\n")
+
+        result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", "out", "--dry-run"], _BUILD_INPUT)
+
+        assert result.exit_code == 0, result.output
+        assert "Overwrite?" not in result.output
+        assert index.read_text() == "earlier build\n"
 
     @pytest.mark.parametrize(
         ("args", "stdin", "expected"),
@@ -1146,6 +1197,19 @@ class TestBuildNpq:
         result = _invoke_npq_build(tmp_path, monkeypatch, npq)
         assert result.exit_code == 3, result.output
         assert message in result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_unreadable_bitstream_exits_4(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """#205: an OSError while hashing the bitstream is exit 4 with a message, not a traceback."""
+
+        def _fail(_path: Path) -> str:
+            raise PermissionError("Permission denied: 'base.fs'")
+
+        npq = _write_npq(tmp_path / "gowin")
+        monkeypatch.setattr("fabricgate.cli.commands.build.sha256_hex", _fail)
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq)
+        assert result.exit_code == 4, result.output
+        assert "Permission denied" in result.output
         assert not (tmp_path / "base").exists()
 
     def test_not_json_exits_3(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

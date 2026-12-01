@@ -7,6 +7,7 @@ from datetime import datetime
 
 from pydantic import Field, SerializeAsAny
 
+from fabricgate.models.api.responses import DesignSummary
 from fabricgate.models.common import (
     DesignName,
     FabricGateModel,
@@ -156,6 +157,18 @@ class SearchResults(list[SearchResult]):
 
     def __init__(self, results: list[SearchResult], total: int) -> None:
         super().__init__(results)
+        self.total = total
+
+
+class RemoteDesigns(list[DesignSummary]):
+    """What ``fabricgate.list_remote()`` returns: the designs, plus ``total``, how many the registry reports.
+
+    A list, so code written when ``list_remote()`` returned a plain list keeps working;
+    ``len(designs) < designs.total`` means paging stopped early (a page with no new design, or the page limit).
+    """
+
+    def __init__(self, designs: list[DesignSummary], total: int) -> None:
+        super().__init__(designs)
         self.total = total
 
 

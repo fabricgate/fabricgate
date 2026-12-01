@@ -277,6 +277,9 @@ def _build_nanopynq(
     except PublishError as exc:
         click.echo(f"Error: {exc}", err=True)
         exit_with(FailureKind.INVALID)
+    except OSError as exc:
+        click.echo(f"Error: Cannot read {npq_path.name} or {bitstream_file}: {exc}", err=True)
+        exit_with(FailureKind.INFRA)
     try:
         entry = BoardDb.load().lookup(board)
     except Exception as exc:
@@ -498,7 +501,10 @@ def _parse_hwh_and_report(hwh_path: Path) -> HwhInfo:
         if axi_count:
             iface_summary += f", {axi_count} AXI"
         if bs_count:
-            bs_names = [i.vlnv.split(":")[-2] for i in hwh_info.interfaces if i.is_board_specific]
+            # The name part of vendor:library:name:version; a VLNV without ":" is shown whole.
+            bs_names = [
+                i.vlnv.split(":")[-2] if ":" in i.vlnv else i.vlnv for i in hwh_info.interfaces if i.is_board_specific
+            ]
             iface_summary += f", board-specific: {sanitize(', '.join(bs_names))}"
         click.echo(f"  EXTERNALINTERFACES: {iface_summary}")
     else:
@@ -598,6 +604,15 @@ def _write_outputs(
         click.echo(f"--- {platform_id}/manifest.yaml ---")
         click.echo(sanitize_lines(manifest_yaml))
         return
+
+    # A second build into the same folder would replace the index, dropping the platforms it listed.
+    if index_path.exists():
+        if not _stdin_is_tty():
+            click.echo(f"Error: {index_path} already exists. Remove it or use another --output.", err=True)
+            exit_with(FailureKind.GENERIC)
+        if not click.confirm(f"\n  {index_path} already exists. Overwrite?", default=False):
+            click.echo("Aborted.", err=True)
+            exit_with(FailureKind.GENERIC)
 
     try:
         manifest_path.parent.mkdir(parents=True, exist_ok=True)

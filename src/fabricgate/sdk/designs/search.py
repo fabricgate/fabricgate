@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from fabricgate.client.registry_client import RegistryClient
 from fabricgate.models.api.responses import DesignSummary
-from fabricgate.models.cli import DesignInfo, SearchResult, SearchResults
+from fabricgate.models.cli import DesignInfo, RemoteDesigns, SearchResult, SearchResults
 from fabricgate.sdk._helpers import (
     ExitKind,
     SDKError,
@@ -18,6 +18,15 @@ from fabricgate.sdk._helpers import (
 _LIST_PAGE_SIZE = 100  # API maximum for per_page
 SEARCH_LIMIT_DEFAULT = 20
 SEARCH_LIMIT_MAX = 1000  # at most 10 requests of the API maximum page
+_LIST_MAX_PAGES = 1000  # 100,000 designs: a guard against a registry that never runs out of pages
+
+
+def _add_new(designs: dict[str, DesignSummary], page: list[DesignSummary]) -> int:
+    """Add the designs not seen yet (a publish between requests shifts one onto the next page); return how many."""
+    before = len(designs)
+    for entry in page:
+        designs.setdefault(entry.name, entry)
+    return len(designs) - before
 
 
 def search(
@@ -40,7 +49,7 @@ def search(
     if not 1 <= limit <= SEARCH_LIMIT_MAX:
         raise SDKError(f"--limit must be between 1 and {SEARCH_LIMIT_MAX}.", code=ExitKind.INVALID)
     per_page = min(limit, _LIST_PAGE_SIZE)  # the same size on every page, so pages do not overlap
-    designs: list[DesignSummary] = []
+    designs: dict[str, DesignSummary] = {}
     with _registry_errors(), RegistryClient(base_url=registry, token=token) as client:
         page = 1
         while True:
@@ -54,8 +63,8 @@ def search(
                 page=page,
                 per_page=per_page,
             )
-            designs.extend(response.designs)
-            if len(designs) >= min(limit, response.total) or len(response.designs) < per_page:
+            added = _add_new(designs, response.designs)
+            if not added or len(designs) >= min(limit, response.total) or len(response.designs) < per_page:
                 break
             page += 1
 
@@ -66,7 +75,7 @@ def search(
             summary=entry.summary,
             platforms=entry.platforms,
         )
-        for entry in designs[:limit]
+        for entry in list(designs.values())[:limit]
     ]
     return SearchResults(results, total=response.total)
 
@@ -76,11 +85,15 @@ def list_remote(
     namespace: str | None = None,
     registry: str = "https://registry.fabricgate.dev/api/v1",
     token: str | None = None,
-) -> list[DesignSummary]:
+) -> RemoteDesigns:
     """List every design published in a namespace (``fabricgate list --remote``).
 
     Without *namespace* the caller's own namespace is derived from the stored
     credentials; if none are stored the failure kind is ``PERMISSION``.
+
+    The list can be partial: paging stops at a page with no new design or after
+    1000 pages, so a registry that ignores ``page`` cannot repeat or run on forever.
+    ``len(result) < result.total`` tells that it stopped early.
     """
     # An explicit token needs no stored credentials, so a damaged store does not get in its way.
     creds = None if token else _stored_credentials(registry)
@@ -99,16 +112,13 @@ def list_remote(
 
     _validate_namespace_name(ns)
 
-    designs: list[DesignSummary] = []
+    designs: dict[str, DesignSummary] = {}
     with _registry_errors(), RegistryClient(base_url=registry, token=effective_token) as client:
-        page = 1
-        while True:
+        for page in range(1, _LIST_MAX_PAGES + 1):
             response = client.search_designs(namespace=ns, page=page, per_page=_LIST_PAGE_SIZE)
-            designs.extend(response.designs)
-            if not response.designs or len(designs) >= response.total:
+            if not _add_new(designs, response.designs) or len(designs) >= response.total:
                 break
-            page += 1
-    return designs
+    return RemoteDesigns(list(designs.values()), total=response.total)
 
 
 def info(
