@@ -80,7 +80,7 @@ Parent: [registry-api.md](./registry-api.md)
 
 kind より後ろ（ファイル名の部分）は分類に使わず、名前の末尾（`:manifest`）や部分文字列（`:artifact:`）でも判定しない。たとえば `platform:{board_id}/{runtime}:artifact:manifest` は `manifest` という名前のアーティファクトであり、manifest ではない。ファイル名の部分が `:artifact:` などを含んでいても kind は変わらない（`fabricgate` クライアントは `:` を含むファイル名を送らない。§10.3）。どれにも当たらないパートは `unknown` であり、サーバはそれを含むリクエストを `400` で拒否する（そのパートを無視して処理を続けることはしない）。
 
-Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方は上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push` はこのエンドポイントを使わない。
+Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方と、どれにも当たらないパートを含むリクエストを `400` で拒否することは上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push` はこのエンドポイントを使わない。
 
 同一 `{filename}` について `artifact:` と `artifact-url:` を**両方送ってはならない（MUST NOT）**（サーバは `400 INVALID_REQUEST`）。
 URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest 内で file ごとに upload / URL を混在させてよい
