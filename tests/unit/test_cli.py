@@ -839,12 +839,15 @@ def test_push_yes_refuses_what_one_board_override_cannot_promote(monkeypatch, tm
 
 
 @pytest.mark.parametrize(
-    ("args", "tty", "stdin", "promoted"),
-    [([], False, None, False), ([], True, "y\n", True), (["--yes"], False, None, True)],
-    ids=["non-tty-hint", "tty-prompt", "yes"],
+    ("args", "tty", "stdin"),
+    [([], False, None), ([], True, "y\n"), (["--yes"], False, None)],
+    ids=["non-tty", "tty", "yes"],
 )
-def test_push_promotion_messages_sanitize_device_family(monkeypatch, tmp_path, args, tty, stdin, promoted) -> None:
-    """A hand-written manifest's device_family reaches the terminal only through sanitize() (#220)."""
+def test_push_promotion_messages_sanitize_device_family(monkeypatch, tmp_path, args, tty, stdin) -> None:
+    """A hand-written manifest's device_family reaches the terminal only through sanitize() (#220).
+
+    Such a value is no board ID, so it is not offered; only the --yes refusal names it (#233).
+    """
     from fabricgate.cli.formatting import sanitize
 
     captured_kwargs: dict = {}
@@ -857,12 +860,62 @@ def test_push_promotion_messages_sanitize_device_family(monkeypatch, tmp_path, a
 
     result = CliRunner().invoke(main, ["push", str(tmp_path), *args], input=stdin)
 
-    assert result.exit_code == 0, result.output
     shown = result.output + result.stderr
-    assert f"generic-{sanitize(_EVIL)}/pynq" in shown
     assert not any(control in shown for control in _CONTROLS)
-    # Only the text is sanitized; the SDK still gets the manifest's value (and refuses it).
-    assert captured_kwargs.get("board_override") == (f"generic-{_EVIL}" if promoted else None)
+    if args:
+        assert result.exit_code == 1
+        assert f"generic-{sanitize(_EVIL)}" in shown
+        assert not captured_kwargs  # not pushed
+    else:
+        assert result.exit_code == 0, result.output
+        assert "generic-" not in shown
+        assert captured_kwargs["board_override"] is None
+
+
+_NOT_A_BOARD_ID = [
+    pytest.param(
+        _PlatformInfo(
+            board_id="custom-xczu7ev", runtime="pynq", device_family="Zynq-7000", design_portability="axi-only"
+        ),
+        "generic-Zynq-7000",
+        id="manifest-family",
+    ),
+    pytest.param(
+        _PlatformInfo(board_id="custom-a--b", runtime="pynq", device_family=None, design_portability="axi-only"),
+        "generic-a-",
+        id="board-id-family",
+    ),
+]
+
+
+@pytest.mark.parametrize(("info", "target"), _NOT_A_BOARD_ID)
+def test_push_yes_refuses_a_promotion_target_that_is_not_a_board_id(monkeypatch, tmp_path, info, target) -> None:
+    """The SDK refuses such a board override (exit 3), so --yes stops first and says why (#233)."""
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **_kw: pytest.fail("pushed"))
+    monkeypatch.setattr("fabricgate.cli.commands.push._detect_platforms", lambda _: [info])
+
+    result = CliRunner().invoke(main, ["push", str(tmp_path), "--yes"])
+
+    assert result.exit_code == 1
+    assert f"--yes cannot promote: {target} is not a valid board ID" in result.stderr
+
+
+@pytest.mark.parametrize("tty", [False, True], ids=["non-tty", "tty"])
+@pytest.mark.parametrize(("info", "target"), _NOT_A_BOARD_ID)
+def test_push_does_not_offer_a_target_that_is_not_a_board_id(monkeypatch, tmp_path, info, target, tty) -> None:
+    """Neither the prompt nor the non-TTY hint offers a promotion that can only fail; the platform is pushed as is."""
+    captured_kwargs: dict = {}
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **kw: captured_kwargs.update(kw) or _PUSH_RESULT
+    )
+    monkeypatch.setattr("fabricgate.cli.commands.push._detect_platforms", lambda _: [info])
+    monkeypatch.setattr("fabricgate.cli.commands.push._is_tty", lambda: tty)
+
+    result = CliRunner().invoke(main, ["push", str(tmp_path)], input="y\n")
+
+    assert result.exit_code == 0, result.output
+    assert target not in result.output + result.stderr
+    assert captured_kwargs["board_override"] is None
 
 
 # ---------------------------------------------------------------------------
