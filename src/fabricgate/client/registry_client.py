@@ -329,13 +329,24 @@ def _transport_errors() -> Iterator[None]:
         raise NetworkError(f"Network error: {exc}") from exc
 
 
+def _platform_part(field_name: str) -> list[str]:
+    """Split a ``platform:{pid}:...`` part name after the platform ID into the kind and the file name.
+
+    Returns ``["manifest"]``, ``[kind, filename]``, or ``[]`` for a part that is not
+    ``platform:``. Parts are classified by this kind, never by the name's suffix or a
+    substring: the file name may itself be ``manifest`` or contain ``:artifact-url:``.
+    Platform IDs never contain ":".
+    """
+    if not field_name.startswith("platform:"):
+        return []
+    return field_name.split(":", 3)[2:]
+
+
 def _part_content_type(field_name: str) -> str:
     """Return the appropriate MIME type for a multipart field."""
     if field_name == "readme":
         return "text/markdown"
-    # Decided by the part's kind, not the name's suffix: an artifact or attestation bundle
-    # may itself be named "manifest". Platform IDs never contain ":".
-    if field_name == "index" or (field_name.startswith("platform:") and field_name.split(":")[2:] == ["manifest"]):
+    if field_name == "index" or _platform_part(field_name) == ["manifest"]:
         return "application/x-yaml"
     return "application/octet-stream"
 
@@ -661,7 +672,9 @@ class RegistryClient:
         ``platform:{pid}:artifact-url:{filename}`` entries carry a URL and go out
         as plain text fields; every other entry is a file part.
         """
-        url_fields = {k: v.decode() for k, v in files.items() if ":artifact-url:" in k}
+        url_fields = {
+            k: v.decode() for k, v in files.items() if len(p := _platform_part(k)) == 2 and p[0] == "artifact-url"
+        }
         multipart_files = [(k, (k, v, _part_content_type(k))) for k, v in files.items() if k not in url_fields]
         resp = self._request(
             "POST",
