@@ -4,13 +4,16 @@ from __future__ import annotations
 
 import ipaddress
 import json
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+import ssl
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import AbstractContextManager, contextmanager, nullcontext
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 from urllib.parse import quote
 
+import httpcore2  # httpx2's own transport layer, installed with it at the same version
 import httpx2
 from pydantic import BaseModel, ValidationError
 
@@ -170,15 +173,20 @@ _MAX_ERROR_BODY_BYTES = 64 * 1024
 """How much of an error response the client reads; a longer body is not an error envelope."""
 
 RESPONSE_READ_SECONDS = 120.0
-"""How long the client reads a JSON response, Platform Manifest or error body before it gives up (a NetworkError).
+"""How long the client waits for and reads a JSON response, Platform Manifest or error body before it gives up
+(a NetworkError).
 
-Counted from the start of the body; the ``timeout`` of :class:`RegistryClient` still bounds each read.
+Counted from when it starts waiting for the response, so the response headers count too (see :class:`_Deadline`);
+the ``timeout`` of :class:`RegistryClient` still bounds each read.
 """
 
 DOWNLOAD_GRACE_SECONDS = 60.0
 MIN_DOWNLOAD_RATE = 8 * 1024
 """Bytes per second an artifact download must average: it is given up (a NetworkError) after
-:data:`DOWNLOAD_GRACE_SECONDS` plus its Content-Length (or :data:`MAX_DOWNLOAD_BYTES`) at this rate."""
+:data:`DOWNLOAD_GRACE_SECONDS` plus its Content-Length (or :data:`MAX_DOWNLOAD_BYTES`) at this rate.
+
+Counted like :data:`RESPONSE_READ_SECONDS`, across redirects: the response headers must all arrive within
+:data:`DOWNLOAD_GRACE_SECONDS`."""
 
 
 def _is_loopback(host: str) -> bool:
@@ -207,22 +215,140 @@ def _unexpected_response(resp: httpx2.Response, expected: str) -> NetworkError:
     )
 
 
-class _ReadDeadline(httpx2.SyncByteStream):
-    """A response body that fails as a read timeout once *seconds* have passed since reading it began.
+class _Deadline:
+    """One request's time limit: *seconds* of waiting for and reading the response, the headers included.
 
-    Checked on every chunk off the wire, so also when the chunks decode to nothing (empty compressed blocks).
-    A single read can still run past the deadline by up to the client's read timeout.
+    The clock starts on the first read off the connection and stands still while the client connects or sends
+    (a publish can be large), also through a proxy and across redirects; without a connection (a mock transport)
+    it starts at the body.
     """
 
-    def __init__(self, stream: httpx2.SyncByteStream, seconds: float) -> None:
+    def __init__(self, seconds: float) -> None:
+        self.seconds = seconds
+        self._start: float | None = None
+
+    def left(self) -> float:
+        """Seconds left, negative once passed; the first call starts the clock."""
+        if self._start is None:
+            self._start = monotonic()
+        return self._start + self.seconds - monotonic()
+
+    def message(self) -> str:
+        return f"the response took longer than {self.seconds:.0f} seconds"
+
+    @contextmanager
+    def paused(self) -> Iterator[None]:
+        """Leave the time spent in the block out of the deadline."""
+        began = monotonic()
+        try:
+            yield
+        finally:
+            if self._start is not None:
+                self._start += monotonic() - began
+
+
+_deadline: ContextVar[_Deadline | None] = ContextVar("fabricgate_request_deadline", default=None)
+
+
+def _not_counted() -> AbstractContextManager[None]:
+    """Leave connecting or sending, in the block, out of the current request's :class:`_Deadline`."""
+    deadline = _deadline.get()
+    return nullcontext() if deadline is None else deadline.paused()
+
+
+@contextmanager
+def _within(seconds: float) -> Iterator[None]:
+    """Hold the requests this thread sends in the block to one :class:`_Deadline` of *seconds*."""
+    token = _deadline.set(_Deadline(seconds))
+    try:
+        yield
+    finally:
+        _deadline.reset(token)
+
+
+class _DeadlineStream(httpcore2.NetworkStream):
+    """A connection whose reads stop at the current request's :class:`_Deadline`, the response headers' too.
+
+    httpcore2 reads the headers in a loop with the read timeout for each read, and has no limit on the whole.
+    """
+
+    def __init__(self, stream: httpcore2.NetworkStream) -> None:
         self._stream = stream
-        self._seconds = seconds
+
+    def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+        deadline = _deadline.get()
+        if deadline is None:
+            return self._stream.read(max_bytes, timeout)
+        left = deadline.left()
+        if left > 0 and timeout is not None and timeout < left:
+            return self._stream.read(max_bytes, timeout)
+        if left > 0:
+            try:
+                return self._stream.read(max_bytes, left)
+            except httpcore2.ReadTimeout:
+                pass
+        # Outside the except: a read cut short by the deadline is reported as the deadline.
+        raise httpcore2.ReadTimeout(deadline.message())
+
+    def write(self, buffer: bytes, timeout: float | None = None) -> None:
+        with _not_counted():
+            self._stream.write(buffer, timeout)
+
+    def close(self) -> None:
+        self._stream.close()
+
+    def start_tls(
+        self, ssl_context: ssl.SSLContext, server_hostname: str | None = None, timeout: float | None = None
+    ) -> httpcore2.NetworkStream:
+        with _not_counted():
+            return _DeadlineStream(self._stream.start_tls(ssl_context, server_hostname, timeout))
+
+    def get_extra_info(self, info: str) -> Any:
+        return self._stream.get_extra_info(info)
+
+
+class _DeadlineBackend(httpcore2.NetworkBackend):
+    """Opens :class:`_DeadlineStream` connections through *backend*."""
+
+    def __init__(self, backend: httpcore2.NetworkBackend) -> None:
+        self._backend = backend
+
+    def connect_tcp(
+        self,
+        host: str,
+        port: int,
+        timeout: float | None = None,
+        local_address: str | None = None,
+        socket_options: Iterable[Any] | None = None,
+    ) -> httpcore2.NetworkStream:
+        with _not_counted():
+            return _DeadlineStream(self._backend.connect_tcp(host, port, timeout, local_address, socket_options))
+
+    def connect_unix_socket(
+        self, path: str, timeout: float | None = None, socket_options: Iterable[Any] | None = None
+    ) -> httpcore2.NetworkStream:
+        with _not_counted():
+            return _DeadlineStream(self._backend.connect_unix_socket(path, timeout, socket_options))
+
+    def sleep(self, seconds: float) -> None:
+        self._backend.sleep(seconds)
+
+
+class _ReadDeadline(httpx2.SyncByteStream):
+    """A response body that fails as a read timeout once its request's :class:`_Deadline` has passed.
+
+    Checked on every chunk off the wire, so also when the chunks decode to nothing (empty compressed blocks).
+    """
+
+    def __init__(self, stream: httpx2.SyncByteStream, deadline: _Deadline) -> None:
+        self._stream = stream
+        self._deadline = deadline
 
     def __iter__(self) -> Iterator[bytes]:
-        deadline = monotonic() + self._seconds
+        self._deadline.left()  # starts the clock if nothing was read off a connection yet
         for chunk in self._stream:
-            if monotonic() > deadline:
-                raise httpx2.ReadTimeout(f"reading the response took longer than {self._seconds:.0f} seconds")
+            if self._deadline.left() < 0:
+                raise httpx2.ReadTimeout(self._deadline.message())
             yield chunk
 
     def close(self) -> None:
@@ -230,9 +356,14 @@ class _ReadDeadline(httpx2.SyncByteStream):
 
 
 def _read_within(resp: httpx2.Response, seconds: float) -> None:
-    """Make reading streamed *resp*'s body fail as a read timeout once *seconds* have passed."""
+    """Make reading streamed *resp*'s body fail as a read timeout once its request has taken *seconds*.
+
+    Counted as :class:`_Deadline` does inside :func:`_within`, else from the start of the body.
+    """
     assert isinstance(resp.stream, httpx2.SyncByteStream)  # the client is synchronous
-    resp.stream = _ReadDeadline(resp.stream, seconds)
+    deadline = _deadline.get() or _Deadline(seconds)
+    deadline.seconds = seconds
+    resp.stream = _ReadDeadline(resp.stream, deadline)
 
 
 def _read_prefix(resp: httpx2.Response, limit: int) -> bytes:
@@ -452,6 +583,12 @@ class RegistryClient:
                 f"Refusing to send credentials over plain http to {url.host}. "
                 "Use an https:// registry URL (plain http is allowed only for localhost)."
             )
+        # A transport= of our own would turn off the proxies from the environment, so wrap the backend of each pool
+        # httpx2 built (the proxies' too); without the private attributes, the body deadline alone remains.
+        for transport in (getattr(self._client, "_transport", None), *getattr(self._client, "_mounts", {}).values()):
+            pool: Any = getattr(transport, "_pool", None)
+            if isinstance(getattr(pool, "_network_backend", None), httpcore2.NetworkBackend):
+                pool._network_backend = _DeadlineBackend(pool._network_backend)
 
     def close(self) -> None:
         self._client.close()
@@ -466,7 +603,7 @@ class RegistryClient:
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx2.Response:
         """Send a request and read its body with a bound: :data:`MAX_RESPONSE_BYTES`, or an error's prefix."""
-        with _transport_errors(), self._client.stream(method, path, **kwargs) as resp:
+        with _transport_errors(), _within(RESPONSE_READ_SECONDS), self._client.stream(method, path, **kwargs) as resp:
             if not resp.is_success:
                 _raise_for_status(_read_error(resp))
             body = _read_prefix(resp, MAX_RESPONSE_BYTES)
@@ -564,7 +701,8 @@ class RegistryClient:
             f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/versions/{_seg(version)}"
             f"/platforms/{_seg(board_id)}/{_seg(runtime)}/artifacts/{_seg(filename)}"
         )
-        with _transport_errors():
+        # One deadline across the redirects: the response headers within the grace, the body by its length.
+        with _transport_errors(), _within(DOWNLOAD_GRACE_SECONDS):
             resp = self._client.send(self._client.build_request("GET", path), stream=True, follow_redirects=False)
             try:
                 # Redirects are followed by hand so a hop from https to plain http is refused before it is
