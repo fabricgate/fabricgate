@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import contextlib
+import time
 import traceback
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
@@ -2060,6 +2062,163 @@ def test_upload_gives_up_on_a_storage_error_sent_slowly(clock: _Clock, monkeypat
     with pytest.raises(NetworkError, match=r"uploading design\.bit: .*longer than 120 seconds"):
         _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
     assert len(sent) == 121
+
+
+# ---- The deadline also covers the wait for the response headers (#245) ----
+# Over a real loopback socket: MockTransport answers without a connection, so it never waits for headers.
+
+
+@contextmanager
+def _server(handle, monkeypatch: pytest.MonkeyPatch):
+    """A registry on a loopback port that calls *handle(conn)* for each connection, one at a time."""
+    import socket
+    import threading
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)  # 127.0.0.1 must be reached directly
+    stop = threading.Event()
+
+    def _serve(server: socket.socket) -> None:
+        while not stop.is_set():
+            try:
+                conn, _ = server.accept()
+            except TimeoutError:
+                continue
+            with conn, contextlib.suppress(OSError):  # the client gives up and closes the connection
+                handle(conn)
+
+    with socket.create_server(("127.0.0.1", 0)) as server:
+        server.settimeout(0.1)
+        thread = threading.Thread(target=_serve, args=(server,), daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.getsockname()[1]}/api/v1"
+        finally:
+            stop.set()
+            thread.join(5)
+
+
+def _headers_a_line_at_a_time(conn) -> None:
+    """3 s of response headers, each line 0.1 s after the last: well within the read timeout."""
+    conn.recv(65536)
+    conn.sendall(b"HTTP/1.1 200 OK\r\n")
+    for _ in range(30):
+        time.sleep(0.1)
+        conn.sendall(b"X-Slow: y\r\n")
+    conn.sendall(b"Content-Length: 2\r\n\r\n{}")
+
+
+@pytest.mark.parametrize(
+    ("call", "limit"),
+    [
+        (lambda c: c.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq"), "RESPONSE_READ_SECONDS"),
+        (_download, "DOWNLOAD_GRACE_SECONDS"),
+    ],
+    ids=["api", "download"],
+)
+def test_response_headers_sent_slowly_are_given_up_after_the_deadline(
+    monkeypatch: pytest.MonkeyPatch, call, limit: str
+) -> None:
+    from fabricgate.client import registry_client
+    from fabricgate.client.errors import FailureKind
+
+    monkeypatch.setattr(registry_client, limit, 1.0)
+    with _server(_headers_a_line_at_a_time, monkeypatch) as url, RegistryClient(base_url=url, timeout=5) as client:
+        started = time.monotonic()
+        with pytest.raises(NetworkError, match="longer than 1 seconds") as exc_info:
+            call(client)
+        elapsed = time.monotonic() - started
+    assert exc_info.value.kind == FailureKind.INFRA
+    assert elapsed < 2.5  # given up at 1 s, not after the 3 s of headers
+
+
+def test_each_request_on_a_kept_alive_connection_gets_its_own_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two answers 0.6 s each on one connection: 1.2 s in all, past the 1 s that each request has."""
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "RESPONSE_READ_SECONDS", 1.0)
+    connections: list[object] = []
+
+    def _answer_slowly(conn) -> None:
+        connections.append(conn)
+        for _ in range(2):
+            conn.recv(65536)
+            time.sleep(0.6)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+
+    with _server(_answer_slowly, monkeypatch) as url, RegistryClient(base_url=url, timeout=5) as client:
+        for _ in range(2):
+            assert client.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq") == b"ok"
+    assert len(connections) == 1
+
+
+def test_a_tls_connection_is_held_to_the_deadline_too(clock: _Clock) -> None:
+    """https is read through the stream that start_tls returns, so that one must stop at the deadline as well."""
+    import ssl
+
+    import httpcore2
+
+    from fabricgate.client import registry_client
+
+    timeouts: list[float | None] = []
+
+    class _Stream(httpcore2.NetworkStream):
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            timeouts.append(timeout)
+            clock.now += 1.0
+            return b"x"
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None) -> httpcore2.NetworkStream:
+            return _Stream()
+
+    class _Backend(httpcore2.NetworkBackend):
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            return _Stream()
+
+    plain = registry_client._DeadlineBackend(_Backend()).connect_tcp("registry.test", 443)
+    tls = plain.start_tls(ssl.create_default_context(), "registry.test")
+    with registry_client._within(3.0), pytest.raises(httpcore2.ReadTimeout, match="longer than 3 seconds"):
+        while True:
+            tls.read(1, timeout=30.0)
+    assert timeouts == [3.0, 2.0, 1.0]  # each read cut to the time left, then none past the deadline
+
+
+def test_connecting_and_sending_are_not_counted(clock: _Clock) -> None:
+    """Through a CONNECT proxy the first read is the proxy's answer; the TLS handshake and the request after it
+    (a publish can be large) must not use up the deadline."""
+    import ssl
+
+    import httpcore2
+
+    from fabricgate.client import registry_client
+
+    class _Stream(httpcore2.NetworkStream):
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            clock.now += 1.0
+            return b"x"
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            clock.now += 200.0
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None) -> httpcore2.NetworkStream:
+            clock.now += 200.0
+            return _Stream()
+
+    class _Backend(httpcore2.NetworkBackend):
+        def connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+            clock.now += 200.0
+            return _Stream()
+
+    with registry_client._within(3.0):
+        tunnel = registry_client._DeadlineBackend(_Backend()).connect_tcp("proxy.test", 8080)
+        tunnel.write(b"CONNECT registry.test:443 HTTP/1.1\r\n\r\n")
+        tunnel.read(1)  # the proxy's answer: the clock starts
+        tls = tunnel.start_tls(ssl.create_default_context(), "registry.test")
+        tls.write(b"POST /api/v1/... HTTP/1.1\r\n\r\n")
+        tls.read(1)
+        tls.read(1)  # 3 s of reading in all
+        with pytest.raises(httpcore2.ReadTimeout, match="longer than 3 seconds"):
+            tls.read(1)
 
 
 # ---------------------------------------------------------------------------

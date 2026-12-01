@@ -9,6 +9,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Changed
+
+- The overall time limit on a response that 0.8.0 added now also covers the wait for the response headers. It used to start with the body, so a server that sent the status line and headers a few bytes at a time, each within `timeout` (30 s by default), could keep a request waiting for as long as it liked. The limit now counts the time the client spends waiting for and reading the response, from when it starts waiting for it: a JSON response, Platform Manifest or error body must arrive in full within 120 seconds, and an artifact download within 60 seconds plus its `Content-Length` (512 MiB without one) at 8 KiB/s, with the response headers, across any redirects, within the first 60 seconds. Past the limit the request fails as a network error (exit 4), as before; a read off the connection is cut off at the limit instead of running past it by up to `timeout`. Connecting (the TLS handshake included) and sending the request are not counted, also through a proxy and for a redirect, and still have only `timeout` for each step, so a large request body is not cut off; through a proxy, the wait for the proxy's answer counts. The wait for storage's response to an artifact upload is not covered. No API or schema change.
+
 ## [0.8.0] - 2026-12-01
 
 ### Security
