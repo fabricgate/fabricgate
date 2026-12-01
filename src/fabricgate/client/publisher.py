@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import hashlib
 import json
 import logging
@@ -160,14 +161,12 @@ def load_platform_manifest(manifest_path: Path) -> PlatformManifest:
 
 
 def _board_db_families() -> frozenset[str] | None:
-    """The device families of the boards in the Board DB, or None when it cannot be read."""
-    from fabricgate.models.board_db import BoardDb
+    """The device families of the boards in the Board DB, or None (after a warning) when it cannot be read."""
+    from fabricgate.models.board_db import _load_or_warn
 
-    try:
-        return frozenset(board.device_family for board in BoardDb.load().boards)
-    except (OSError, ValueError, yaml.YAMLError):
-        # The family check is advice only: a damaged custom.yaml does not stop a push.
-        return None
+    # The family check is advice only: a damaged custom.yaml does not stop a push.
+    db = _load_or_warn()
+    return frozenset(board.device_family for board in db.boards) if db is not None else None
 
 
 def collect_artifacts(
@@ -199,6 +198,8 @@ def collect_artifacts(
     changed. *skip_sha_check* has no effect and is kept for compatibility.
     """
     files: dict[str, bytes] = {}
+    # Loaded at the first manifest with a device_family, and only once, so a broken Board DB warns once per push.
+    board_db_families = functools.cache(_board_db_families)
     artifact_urls = dict(artifact_urls or {})
     for name, candidate in artifact_urls.items():
         if urlsplit(candidate).scheme != "https":
@@ -248,7 +249,7 @@ def collect_artifacts(
             raise PublishError(f"{manifest_rel}: {problem}")
         if manifest.device_family is not None:
             # A warning, not an error: a custom-* board's family need not be in the Board DB (#243).
-            known_families = _board_db_families()
+            known_families = board_db_families()
             if known_families is not None and manifest.device_family not in known_families:
                 logger.warning(
                     "%s: device_family '%s' is not the family of any board in the Board DB "
