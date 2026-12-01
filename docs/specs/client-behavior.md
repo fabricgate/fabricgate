@@ -15,7 +15,7 @@ Parent: [registry-api.md](./registry-api.md)
 
 データ形状は G1 の JSON Schema（[`docs/contracts/schemas/`](../contracts/schemas/)）を、HTTP endpoint は [registry-api.md](./registry-api.md) を正とする。本書はそれらに跨る規約と、従来コードにのみ存在した未文書アルゴリズムの **canonical**（正本）であり、挙動・規約が他文書と矛盾する場合は本書を優先する。
 
-各規定には現実装の `file:line` を参考として併記する（保守時の追跡用。`src/fabricgate/` 配下）。
+各規定には現実装のファイルと関数を参考として併記する（保守時の追跡用。`src/fabricgate/` 配下）。行番号はコードの変更ですぐにずれるため書かない。
 
 ### 1.1 規範レベル（RFC-2119）
 
@@ -78,9 +78,9 @@ Parent: [registry-api.md](./registry-api.md)
 - `artifact-url:` に続く残り全体が `{filename}` → artifact-url
 - `attestation:` に続く残り全体が `{bundle}` → attestation
 
-kind より後ろ（ファイル名の部分）は分類に使わず、名前の末尾（`:manifest`）や部分文字列（`:artifact:`）でも判定しない。たとえば `platform:{board_id}/{runtime}:artifact:manifest` は `manifest` という名前のアーティファクトであり、manifest ではない。ファイル名の部分が `:artifact:` などを含んでいても kind は変わらない（`fabricgate` クライアントは `:` を含むファイル名を送らない。§10.3）。どれにも当たらないパートは `unknown`（無視される）。
+kind より後ろ（ファイル名の部分）は分類に使わず、名前の末尾（`:manifest`）や部分文字列（`:artifact:`）でも判定しない。たとえば `platform:{board_id}/{runtime}:artifact:manifest` は `manifest` という名前のアーティファクトであり、manifest ではない。ファイル名の部分が `:artifact:` などを含んでいても kind は変わらない（`fabricgate` クライアントは `:` を含むファイル名を送らない。§10.3）。どれにも当たらないパートは `unknown` であり、サーバはそれを含むリクエストを `400` で拒否する（そのパートを無視して処理を続けることはしない）。
 
-Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方は上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push` はこのエンドポイントを使わない。
+Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方と、どれにも当たらないパートを含むリクエストを `400` で拒否することは上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push` はこのエンドポイントを使わない。
 
 同一 `{filename}` について `artifact:` と `artifact-url:` を**両方送ってはならない（MUST NOT）**（サーバは `400 INVALID_REQUEST`）。
 URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest 内で file ごとに upload / URL を混在させてよい
@@ -105,7 +105,10 @@ URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest �
 | 制限 | 値 |
 |------|----|
 | アーティファクト 1 件 | 256 MB |
+| attestation bundle 1 件 | 1 MB |
 | README | 1 MB |
+| Design Index（`index`） | 256 KiB |
+| Platform Manifest 1 件（`manifest`） | 256 KiB |
 | リクエスト総量 | 512 MB |
 | パート数 | 64 |
 
@@ -128,7 +131,7 @@ URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest �
 
 > この節は registry の内部実装であり、**SDK は関与しない**（pull は §4 の API 経由）。todo にある「CAS キー」はこのサーバ側キーを指し、§11 のローカルキャッシュ layout とは**別物**である点に注意。
 
-registry はアーティファクトをコンテンツアドレスで保存する。S3 オブジェクトキーは `cas/{sha256[:2]}/{sha256}/{filename}`（`registry/services/artifact_service.py:11-27` `make_artifact_s3_key`。`sha256` は 64 桁 hex、`filename` にパス区切りを含めない）。同一内容（同一 SHA-256）は同一キー＝一度だけ保存される（dedup）。Manifest は `manifests/{ns}/{design}/{ver}/{board_id}/{runtime}/manifest.json`（`registry/services/dependency_service.py:89-90`）に保存される（CAS ではない）。
+registry はアーティファクトをコンテンツアドレスで保存する。S3 オブジェクトキーは `cas/{sha256[:2]}/{sha256}/{filename}`（`registry/services/artifact_service.py` の `make_artifact_s3_key`。`sha256` は 64 桁 hex、`filename` にパス区切りを含めない）。同一内容（同一 SHA-256）は同一キー＝一度だけ保存される（dedup）。Manifest は `manifests/{ns}/{design}/{ver}/{board_id}/{runtime}/manifest.json`（`registry/services/dependency_service.py`）に保存される（CAS ではない）。
 
 ---
 
@@ -151,7 +154,7 @@ Design Index の `platforms[]` から対象 platform を選ぶ（`client/resolve
 
 ### 7.1 制約構文（MUST）
 
-依存の version 制約は次の構文で表される（`client`/`registry` 双方が同一に解釈せねばならない。`registry/services/dependency_service.py:49-81` `match_version_constraint`）:
+依存の version 制約は次の構文で表される（`client`/`registry` 双方が同一に解釈せねばならない。`registry/services/dependency_service.py` の `match_version_constraint`）:
 
 | 構文 | 意味 |
 |------|------|
@@ -160,11 +163,11 @@ Design Index の `platforms[]` から対象 platform を選ぶ（`client/resolve
 | `~X.Y.Z` | 同一 major.minor、かつ `≥ X.Y.Z` |
 | `X.Y.Z` | 厳密一致 |
 
-> `^0.y.z` は同一 major（= 0）であれば許可する簡易仕様であり、npm/Cargo の `^0.y.z`（同一 minor に限定）とは**意図的に異なる**（`dependency_service.py:67-71` のコメント参照）。
+> `^0.y.z` は同一 major（= 0）であれば許可する簡易仕様であり、npm/Cargo の `^0.y.z`（同一 minor に限定）とは**意図的に異なる**（`match_version_constraint` のコメント参照）。
 
 ### 7.2 最良バージョン選択（SHOULD）
 
-制約集合に対する「最良」バージョンは、**yank されていない**候補のうち、全制約を満たし、かつ semver を数値タプルとして**降順**で最も高いものとする（`dependency_service.py:116-135` `resolve_best_version`。満たすものが無ければ解決失敗）。
+制約集合に対する「最良」バージョンは、**yank されていない**候補のうち、全制約を満たし、かつ semver を数値タプルとして**降順**で最も高いものとする（`dependency_service.py` の `resolve_best_version`。満たすものが無ければ解決失敗）。
 
 ### 7.3 「最新」の選択（SHOULD）
 
@@ -174,24 +177,24 @@ Design Index の `platforms[]` から対象 platform を選ぶ（`client/resolve
 
 ## 8. 依存解決と Topological 順序（SHOULD）
 
-Platform Manifest の `dependencies[]`（および partial の shell、§9）を再帰的に解決する。サーバは `GET .../platforms/{board_id}/{runtime}/dependencies?include_optional={bool}` で**解決済みの平坦リスト**を返す（`registry/routers/designs/platforms.py:293-330`、アルゴリズムは `dependency_service.py:143-323`）。
+Platform Manifest の `dependencies[]`（および partial の shell、§9）を再帰的に解決する。サーバは `GET .../platforms/{board_id}/{runtime}/dependencies?include_optional={bool}` で**解決済みの平坦リスト**を返す（`registry/routers/designs/platforms.py`、アルゴリズムは `dependency_service.py`）。
 
 クライアントの責務:
 
-- サーバが返す依存リストは**topological 順（依存が依存元より先）**に整列済みである。クライアントはこの順に**逐次ダウンロードすべき**であり、独自の topological sort は不要（逐次 DL ループ `client/puller.py:122-167`、呼び出し元 `:327-339`）。
-- 各依存は `target/deps/{namespace}/{design}/{version}/` に展開する（`puller.py:122-167`）。namespace・design・version をそれぞれ別のディレクトリ階層にする。DesignName は各セグメントにハイフンを含められるため、`{namespace}-{design}-{version}` のようにハイフンで連結すると `a-b/c:1.0.0` と `a/b-c:1.0.0` が同じディレクトリになり、manifest と成果物が上書き・混在する。
+- サーバが返す依存リストは**topological 順（依存が依存元より先）**に整列済みである。クライアントはこの順に**逐次ダウンロードすべき**であり、独自の topological sort は不要（依存のループは `client/puller.py` の `_fetch_dependencies`、呼び出し元は `pull_design`）。
+- 各依存は `target/deps/{namespace}/{design}/{version}/` に展開する（`puller.py` の `_fetch_dependencies`）。namespace・design・version をそれぞれ別のディレクトリ階層にする。DesignName は各セグメントにハイフンを含められるため、`{namespace}-{design}-{version}` のようにハイフンで連結すると `a-b/c:1.0.0` と `a/b-c:1.0.0` が同じディレクトリになり、manifest と成果物が上書き・混在する。
 
 サーバ側解決の保証（再実装の参考）:
 
-- 再帰 DFS ＋ 制約累積。同一デザインを複数経路で参照した場合は制約を合流（diamond）。制約強化で最良バージョンが変われば再解決する（`dependency_service.py:234-255`）。
-- **循環依存**は検出時に `CIRCULAR_DEPENDENCY` エラー（`dependency_service.py:256-262`）。
+- 再帰 DFS ＋ 制約累積。同一デザインを複数経路で参照した場合は制約を合流（diamond）。制約強化で最良バージョンが変われば再解決する（`dependency_service.py`）。
+- **循環依存**は検出時に `CIRCULAR_DEPENDENCY` エラー（`dependency_service.py`）。
 - 上限: 深さ **10**、総ノード **200**（超過はエラー）。
 
 ---
 
 ## 9. Shell 自動取得（SHOULD）
 
-partial bitstream には静的 shell が必要であり、クライアントは shell を自動取得すべきである（`client/puller.py:170-238`）。リファレンス実装は shell endpoint（`client.get_shell`）を呼び、registry が partial デザインには shell を返し、partial でない / full bitstream には `404` または `422`（`NOT_A_PARTIAL`）を返す → クライアントは no-op として扱う（クライアント側で `bitstream_type` を判定せず、サーバが gate する）:
+partial bitstream には静的 shell が必要であり、クライアントは shell を自動取得すべきである（`client/puller.py` の `_fetch_shell`）。リファレンス実装は shell endpoint（`client.get_shell`）を呼び、registry が partial デザインには shell を返し、partial でない / full bitstream には `404` または `422`（`NOT_A_PARTIAL`）を返す → クライアントは no-op として扱う（クライアント側で `bitstream_type` を判定せず、サーバが gate する）:
 
 - shell は `target/shell/{namespace}/{design}/{version}/` に展開する（理由は §8 の依存の展開先と同じ）。
 - `--no-shell` が指定された場合はスキップする（partial を shell 無しで取得）。
@@ -205,7 +208,7 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 
 ### 10.1 Digest 検証（SHOULD、既定 on）
 
-各アーティファクトをダウンロードした後、その SHA-256（hex）を対応する manifest の `sha256` と照合せねばならない。不一致は整合性エラー（`IntegrityError`）として中断すべきである（`client/validator.py:23-25` `verify_artifact`〔hex 比較〕、`client/puller.py:312-324`）。なお `verify_digest`（`validator.py:28-30`）は `sha256:` 付き完全形を扱う別関数である（§2.3 の 2 形式の区別に対応）。root・依存・shell の全アーティファクトに適用する。既定で有効（opt-out 可）。
+各アーティファクトをダウンロードした後、その SHA-256（hex）を対応する manifest の `sha256` と照合せねばならない。不一致は整合性エラー（`IntegrityError`）として中断すべきである（`client/puller.py` の `_write_verified`〔hex 比較。`_download_artifacts` から呼ぶ〕。`client/validator.py` の `verify_artifact` も hex を比較する）。なお `verify_digest`（`validator.py`）は `sha256:` 付き完全形を扱う別関数である（§2.3 の 2 形式の区別に対応）。root・依存・shell の全アーティファクトに適用する。既定で有効（opt-out 可）。
 
 マニフェスト自体も、書き込む前に照合する（`client/puller.py` `_fetch_manifest`）:
 
