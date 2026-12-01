@@ -567,7 +567,7 @@ _TOKEN_OK = {"access_token": "at", "expires_in": 3600, "scope": "openid", "token
 
 def _login_over_mock_http(
     monkeypatch: pytest.MonkeyPatch,
-    token_responses: list[tuple[int, dict[str, Any], dict[str, str]]],
+    token_responses: list[tuple[int, dict[str, Any] | bytes, dict[str, str]]],
     *,
     interval: int = 5,
     expires_in: int | None = 900,
@@ -585,6 +585,8 @@ def _login_over_mock_http(
         if request.url.path.endswith("/oauth/device_authorization"):
             return httpx2.Response(200, json=device)
         status, body, headers = token_responses.pop(0)
+        if isinstance(body, bytes):
+            return httpx2.Response(status, content=body, headers=headers)
         return httpx2.Response(status, json=body, headers=headers)
 
     class _MockTransportClient(RegistryClient):
@@ -598,6 +600,29 @@ def _login_over_mock_http(
     monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda cred, path=None: None)
     sdk_api.login(registry="https://example.com/api/v1")
     return sleeps
+
+
+# Deep enough for json to raise RecursionError on Python 3.11 to 3.13, and within the 64 KiB read of an error body.
+_TOO_DEEP = b"[" * 50_000
+
+
+@pytest.mark.parametrize(
+    ("status", "body", "kind"),
+    [
+        (200, _TOO_DEEP, ExitKind.INFRA),
+        (400, _TOO_DEEP, ExitKind.INVALID),
+        (200, {**_TOKEN_OK, "expires_in": 10**30}, ExitKind.INVALID),
+        (200, {**_TOKEN_OK, "expires_in": -1}, ExitKind.INVALID),
+    ],
+    ids=["too-deep", "too-deep-error", "huge-expires-in", "negative-expires-in"],
+)
+def test_login_reports_an_unreadable_token_response_as_an_sdk_error(
+    monkeypatch: pytest.MonkeyPatch, status: int, body: dict[str, Any] | bytes, kind: ExitKind
+) -> None:
+    """#246: not a RecursionError / OverflowError; a body too deep is not JSON (an error body keeps its status)."""
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        _login_over_mock_http(monkeypatch, [(status, body, {})])
+    assert exc_info.value.code == kind
 
 
 def test_login_429_waits_retry_after_seconds(monkeypatch: pytest.MonkeyPatch) -> None:

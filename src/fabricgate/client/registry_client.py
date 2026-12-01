@@ -275,12 +275,13 @@ _Model = TypeVar("_Model", bound=BaseModel)
 def _json(resp: httpx2.Response, expected: str) -> Any:
     """*resp*'s JSON body; a body that is not JSON comes from something in front of the registry (exit 4).
 
-    The error is raised outside the ``except``: the decode error keeps the whole body (``doc``, or ``object``
-    for bytes that are not UTF-8), which can carry a token, so it is neither the cause nor the context.
+    So is a body nested too deeply for json (a RecursionError). The error is raised outside the ``except``:
+    the decode error keeps the whole body (``doc``, or ``object`` for bytes that are not UTF-8), which can
+    carry a token, so it is neither the cause nor the context.
     """
     try:
         return json.loads(resp.content)
-    except ValueError:
+    except (ValueError, RecursionError):
         pass
     raise _unexpected_response(resp, expected)
 
@@ -322,7 +323,7 @@ def _oauth_error_response(resp: httpx2.Response) -> ErrorResponse | None:
     """
     try:
         body = resp.json()
-    except ValueError:
+    except (ValueError, RecursionError):  # not JSON, or nested too deeply for json
         return None
     if not isinstance(body, dict) or not isinstance(body.get("error"), str):
         return None
@@ -650,9 +651,21 @@ class RegistryClient:
         # Without expires_in (RFC 6749 only RECOMMENDS it) the token's lifetime is unknown:
         # an incompatible response rather than a guessed expiry.
         oauth = _parse(OAuthTokenResponse, resp)
+        # A negative lifetime, or one past what timedelta or datetime can hold (OverflowError), is not usable.
+        # Raised outside the except, like the other errors for a token response.
+        expires_at: datetime | None = None
+        if oauth.expires_in >= 0:
+            try:
+                expires_at = datetime.now(tz=UTC) + timedelta(seconds=oauth.expires_in)
+            except OverflowError:
+                pass
+        if expires_at is None:
+            raise _incompatible_response(
+                resp, "the expected OAuthTokenResponse", "expires_in: not a usable number of seconds"
+            )
         return LoginResponse(
             token=oauth.access_token,
-            expires_at=datetime.now(tz=UTC) + timedelta(seconds=oauth.expires_in),
+            expires_at=expires_at,
             scopes=oauth.scope.split(),
             refresh_token=oauth.refresh_token,
         )
