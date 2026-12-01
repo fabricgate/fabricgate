@@ -65,14 +65,16 @@ def _sent_body(request: httpx2.Request, model: type[_M]) -> _M:
 
 
 def _patch_put(monkeypatch: pytest.MonkeyPatch, put) -> None:
-    """Answer upload_artifact's storage PUT (sent with ``httpx2.stream``) with ``put(url, **kwargs)``."""
+    """Answer upload_artifact's storage PUT (sent through ``_storage_client``) with ``put(url, headers=, content=)``."""
+    from fabricgate.client import registry_client
 
-    @contextmanager
-    def _stream(method: str, url: str, **kwargs: object):
-        assert method == "PUT"
-        yield put(url, **kwargs)
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        assert request.method == "PUT"
+        return put(str(request.url), headers=request.headers, content=request.content)
 
-    monkeypatch.setattr(httpx2, "stream", _stream)
+    monkeypatch.setattr(
+        registry_client, "_storage_client", lambda _timeout: httpx2.Client(transport=httpx2.MockTransport(_handler))
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -485,7 +487,7 @@ class TestArtifactUploads:
         _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
 
         assert seen["url"] == "https://storage.example.com/put"
-        assert seen["headers"] == {"x-amz-checksum-sha256": "b64"}
+        assert seen["headers"]["x-amz-checksum-sha256"] == "b64"
         assert seen["content"] == b"data"
 
     def test_upload_artifact_skips_when_no_url(self, monkeypatch) -> None:
@@ -2282,6 +2284,60 @@ def test_the_deadline_reaches_every_connection_httpx2_opens(
         client.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq")
     assert connected == [host]  # through the proxy, when one is set
     assert clock.now == 3.0  # the headers were cut at the deadline, not read in full and caught at the body
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [b"HTTP/1.1 200 OK\r\n", *[b"X-Slow: y\r\n"] * 10, b"Content-Length: 0\r\n\r\n"],
+        [b"HTTP/1.1 400 Bad Request\r\nContent-Length: 10\r\n\r\n", *[b"x"] * 10],
+    ],
+    ids=["headers", "error-body"],
+)
+def test_the_upload_waits_for_storage_within_the_deadline(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, answer: list[bytes]
+) -> None:
+    """Storage's answer to the PUT, headers and error body, has one deadline; sending the artifact is not counted.
+
+    Through httpx2 and httpcore2 with only the socket faked, as above. The PUT carries none of the registry's headers.
+    """
+    import httpcore2
+
+    from fabricgate.client import registry_client
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setattr(registry_client, "RESPONSE_READ_SECONDS", 3.0)
+    written = bytearray()
+    write_timeouts: set[float | None] = set()
+    reads: list[int] = []
+
+    class _Socket(httpcore2.NetworkStream):
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            written.extend(buffer)
+            write_timeouts.add(timeout)
+            clock.now += 100.0  # a large artifact on a slow uplink
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            reads.append(len(reads))
+            clock.now += 1.0
+            return answer[len(reads) - 1] if len(reads) <= len(answer) else b""
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None) -> httpcore2.NetworkStream:
+            return self
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(httpcore2.SyncBackend, "connect_tcp", lambda *_args, **_kwargs: _Socket())
+    with RegistryClient(base_url="https://registry.test/api/v1", token="tok") as client:
+        with pytest.raises(NetworkError, match=r"uploading design\.bit: .*longer than 3 seconds"):
+            client.upload_artifact(_upload_ticket("https://storage.test/put"), b"data")
+    assert len(reads) == 3  # cut at 3 s of waiting, from the first byte of the answer, not at the body
+    assert written.startswith(b"PUT /put ") and written.endswith(b"data")
+    assert write_timeouts == {None}  # no write timeout: the upload is a single PUT that cannot be resumed
+    assert b"authorization" not in written.lower()
 
 
 # ---------------------------------------------------------------------------
