@@ -2178,7 +2178,7 @@ def test_a_tls_connection_is_held_to_the_deadline_too(clock: _Clock) -> None:
     plain = registry_client._DeadlineBackend(_Backend()).connect_tcp("registry.test", 443)
     tls = plain.start_tls(ssl.create_default_context(), "registry.test")
     with registry_client._within(3.0), pytest.raises(httpcore2.ReadTimeout, match="longer than 3 seconds"):
-        while True:
+        for _ in range(4):  # bounded, so a stream left unwrapped fails instead of reading forever
             tls.read(1, timeout=30.0)
     assert timeouts == [3.0, 2.0, 1.0]  # each read cut to the time left, then none past the deadline
 
@@ -2219,6 +2219,69 @@ def test_connecting_and_sending_are_not_counted(clock: _Clock) -> None:
         tls.read(1)  # 3 s of reading in all
         with pytest.raises(httpcore2.ReadTimeout, match="longer than 3 seconds"):
             tls.read(1)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "proxy", "host"),
+    [
+        ("https://registry.test/api/v1", None, ("registry.test", 443)),
+        ("https://registry.test/api/v1", "HTTPS_PROXY", ("proxy.test", 8080)),
+        ("http://127.0.0.1:9/api/v1", "HTTP_PROXY", ("proxy.test", 8080)),
+    ],
+    ids=["https", "https-proxy", "http-proxy"],
+)
+def test_the_deadline_reaches_every_connection_httpx2_opens(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, base_url: str, proxy: str | None, host: tuple[str, int]
+) -> None:
+    """Through httpx2 and httpcore2 themselves, with only the socket faked.
+
+    RegistryClient reaches the network backend through private attributes of both (httpcore2 is pinned to the
+    versions this passes on), so this fails when a new version renames them or stops using the backend there.
+    """
+    import httpcore2
+
+    from fabricgate.client import registry_client
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    if proxy is not None:
+        monkeypatch.setenv(proxy, "http://proxy.test:8080")
+    monkeypatch.setattr(registry_client, "RESPONSE_READ_SECONDS", 3.0)
+    connected: list[tuple[str, int]] = []
+
+    class _Socket(httpcore2.NetworkStream):
+        """Answers a CONNECT at once, then sends the response headers a line a second: 12 s in all."""
+
+        def __init__(self) -> None:
+            self._connect = False
+            self._answer = [b"HTTP/1.1 200 OK\r\n", *[b"X-Slow: y\r\n"] * 10, b"Content-Length: 2\r\n\r\n{}"]
+
+        def write(self, buffer: bytes, timeout: float | None = None) -> None:
+            self._connect = self._connect or buffer.startswith(b"CONNECT ")
+
+        def read(self, max_bytes: int, timeout: float | None = None) -> bytes:
+            if self._connect:
+                self._connect = False
+                return b"HTTP/1.1 200 Connection established\r\n\r\n"
+            clock.now += 1.0
+            return self._answer.pop(0) if self._answer else b""
+
+        def start_tls(self, ssl_context, server_hostname=None, timeout=None) -> httpcore2.NetworkStream:
+            return self
+
+        def close(self) -> None:
+            pass
+
+    def _connect_tcp(self, host, port, timeout=None, local_address=None, socket_options=None):
+        connected.append((host, port))
+        return _Socket()
+
+    monkeypatch.setattr(httpcore2.SyncBackend, "connect_tcp", _connect_tcp)
+    with RegistryClient(base_url=base_url) as client, pytest.raises(NetworkError, match="longer than 3 seconds"):
+        client.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq")
+    assert connected == [host]  # through the proxy, when one is set
+    assert clock.now == 3.0  # the headers were cut at the deadline, not read in full and caught at the body
 
 
 # ---------------------------------------------------------------------------
