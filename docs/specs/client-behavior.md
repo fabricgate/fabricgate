@@ -56,7 +56,7 @@ Parent: [registry-api.md](./registry-api.md)
 
 ## 3. Push Wire（multipart/form-data）（MUST）
 
-`fabricgate push` は 1 バージョンを 1 つの `multipart/form-data` リクエストでアップロードする。フィールド名は以下の規約に従わねばならない（`client/publisher.py:60-127`、サーバ分類は `registry/upload_validation.py:62-76` `classify_part`）。
+`fabricgate push` は 1 バージョンを 1 つの `multipart/form-data` リクエストでアップロードする。フィールド名は以下の規約に従わねばならない（パートの組み立ては `client/publisher.py` の `collect_artifacts`、サーバ分類は `registry/upload_validation.py` の `classify_part`）。
 
 ### 3.1 フィールド命名
 
@@ -89,17 +89,18 @@ URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest �
 `files.pythonhosted.org`）・userinfo 禁止・2048 文字上限・リダイレクト先/private アドレス検査・取得サイズ上限
 （既定 512 MiB → `413 PAYLOAD_TOO_LARGE`）はサーバに委ねる。外部参照バイトは namespace ストレージ quota に計上されない。
 
-### 3.2 Content-Type 許可リスト（`upload_validation.py:18-21`）
+### 3.2 Content-Type 許可リスト（`registry/upload_validation.py`）
 
 | カテゴリ | 許可 content-type |
 |----------|-------------------|
 | index / manifest | `application/x-yaml`, `application/json`, `text/yaml` |
 | readme | `text/markdown`, `text/plain` |
 | artifact | `application/octet-stream`（欠落時は octet-stream 扱い） |
+| attestation | `application/octet-stream`, `application/json`（欠落時は octet-stream 扱い。`fabricgate push` は `application/octet-stream` で送る: `client/registry_client.py` の `_part_content_type`） |
 
 > index と manifest は別定数（`ALLOWED_INDEX_TYPES` / `ALLOWED_MANIFEST_TYPES`）だが現在は同値。
 
-### 3.3 サイズ上限（`upload_validation.py:10-13`）
+### 3.3 サイズ上限（`registry/upload_validation.py`）
 
 | 制限 | 値 |
 |------|----|
@@ -110,7 +111,7 @@ URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest �
 
 ### 3.4 サーバ側検証
 
-サーバは各アーティファクトの本体 bytes の SHA-256（hex）を計算し、対応する manifest の `sha256` フィールドと照合する。不一致はアップロードを拒否する（`registry/routers/designs/versions.py:325-333`）。`artifact-url` 指定分は publish 時に URL を 1 回取得して同様に照合し（不一致は `400 DIGEST_MISMATCH`）、以後 download endpoint はその URL へ `307` を返す。version / design detail の `artifacts[].source` は `"registry"` | `"external"` で保管元を示す。サーバは `form.multi_items()` を走査し、各パートを分類して処理する（最初の一致を採用）。
+サーバは各アーティファクトの本体 bytes の SHA-256（hex）を計算し、対応する manifest の `sha256` フィールドと照合する。不一致はアップロードを拒否する（`registry/routers/designs/versions.py`）。`artifact-url` 指定分は publish 時に URL を 1 回取得して同様に照合し（不一致は `400 DIGEST_MISMATCH`）、以後 download endpoint はその URL へ `307` を返す。version / design detail の `artifacts[].source` は `"registry"` | `"external"` で保管元を示す。サーバは `form.multi_items()` を走査し、各パートを分類して処理する（最初の一致を採用）。
 
 ---
 

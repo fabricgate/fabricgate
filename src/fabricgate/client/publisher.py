@@ -161,6 +161,8 @@ def collect_artifacts(
     - ``platform:{pid}:manifest``             → each platform manifest
     - ``platform:{pid}:artifact:{file}``      → artifact files referenced in manifests
     - ``platform:{pid}:artifact-url:{file}``  → the https URL for a file in *artifact_urls*
+    - ``platform:{pid}:attestation:{bundle}`` → the cosign bundle named by the manifest's
+      ``attestation.bundle``, when that file exists next to the manifest
 
     *artifact_urls* maps a manifest filename to a public ``https`` URL the registry
     fetches instead of receiving the bytes.  It applies to every platform that
