@@ -4744,3 +4744,63 @@ def test_idna_invalid_registry_exits_3_without_dns(monkeypatch, args) -> None:
     assert result.exit_code == 3, result.output
     assert "Invalid registry URL" in result.stderr
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def _make_build_args(tmp_path: Path, mode: str) -> list[str]:
+    src = tmp_path / "proj"
+    src.mkdir()
+    if mode == "hwh":
+        (src / "design.hwh").write_text(
+            '<?xml version="1.0"?>'
+            '<MODULE VLNV="x:y:z:1.0" BOARDPART="xilinx.com:zcu104:part0:1.1" PART="xczu7ev-ffvc1156-2-e">'
+            "<EXTERNALINTERFACES/></MODULE>"
+        )
+        return ["build", str(src), "--namespace", "myns", "--version", "1.0.0"]
+    bitstream = b"gowin-fs-bitstream"
+    (src / "base.fs").write_bytes(bitstream)
+    npq = src / "base.npq"
+    npq.write_text(
+        json.dumps(
+            {
+                "format": "nanopynq-design/1",
+                "board": "tangnano9k",
+                "bitstream": {"file": "base.fs", "sha256": hashlib.sha256(bitstream).hexdigest()},
+                "ips": {"sys": {}},
+            }
+        )
+    )
+    return ["build", str(src), "--npq", str(npq), "--version", "1.0.0"]
+
+
+@pytest.mark.parametrize("mode", ["hwh", "npq"])
+@pytest.mark.parametrize("exc", [OSError("cannot open"), ValueError("bad board db")], ids=["oserror", "valueerror"])
+def test_build_board_db_load_error_exits_4(monkeypatch, tmp_path: Path, mode: str, exc: Exception) -> None:
+    """#274: (OSError, ValueError) from BoardDb.load exits 4 with 'Board DB load failed' in both build paths."""
+
+    def _raise(**_kw: object) -> None:
+        raise exc
+
+    monkeypatch.setattr("fabricgate.cli.commands.build.BoardDb.load", staticmethod(_raise))
+    args = _make_build_args(tmp_path, mode)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 4, result.output
+    assert f"Board DB load failed: {exc}" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["hwh", "npq"])
+@pytest.mark.parametrize("exc_type", [TypeError, AttributeError])
+def test_build_board_db_programming_error_propagates(
+    monkeypatch, tmp_path: Path, mode: str, exc_type: type[Exception]
+) -> None:
+    """#274: programming errors from BoardDb.load propagate instead of being reported as 'Board DB load failed'."""
+
+    def _raise(**_kw: object) -> None:
+        raise exc_type("bug in board db")
+
+    monkeypatch.setattr("fabricgate.cli.commands.build.BoardDb.load", staticmethod(_raise))
+    args = _make_build_args(tmp_path, mode)
+    result = CliRunner().invoke(main, args)
+    assert isinstance(result.exception, exc_type)
+    assert str(result.exception) == "bug in board db"
+    assert "Board DB load failed" not in result.output
+    assert "Board DB load failed" not in result.stderr

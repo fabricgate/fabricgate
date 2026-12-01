@@ -595,7 +595,7 @@ class TestBuildCmd:
         monkeypatch.chdir(tmp_path)
 
         def _raise(**_kw: object) -> BoardDb:
-            raise RuntimeError("corrupt board db")
+            raise ValueError("corrupt board db")
 
         monkeypatch.setattr(
             "fabricgate.cli.commands.build.BoardDb",
