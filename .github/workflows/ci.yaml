@@ -54,8 +54,8 @@ jobs:
 
   test-newest:
     name: Test (upper end of the httpx2 / httpcore2 range)
-    # The response deadline relies on private attributes of httpx2 and httpcore2. The test job runs the version in
-    # uv.lock, the lower end of pyproject.toml's range; this one runs the upper end, re-locked on the runner only.
+    # The response deadline relies on private attributes of httpx2 and httpcore2. test-oldest runs the lower end of
+    # pyproject.toml's range; this one runs the upper end, re-locked on the runner only.
     # The version is pinned so that an upstream release cannot turn CI red. Raise it in the pull request that widens
     # the range or takes a newer release.
     runs-on: ubuntu-latest
@@ -72,6 +72,31 @@ jobs:
             v=$(uv pip show "$p" | sed -n 's/^Version: //p')
             echo "$p $v"
             [ "$v" = "$UPPER_VERSION" ] || { echo "::error::$p is $v, expected $UPPER_VERSION"; exit 1; }
+          done
+      - run: uv run --frozen pytest -q
+
+  test-oldest:
+    name: Test (lower end of the httpx2 / httpcore2 range)
+    # test-newest's counterpart for the lower end, so that uv.lock (which the test job runs) can move within the range.
+    # The version is read from httpcore2's lower bound in pyproject.toml, so moving the bound needs no change here.
+    # httpx2 requires the httpcore2 of its own version, so that bound is httpx2's lower end too.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - name: Read the lower bound from pyproject.toml
+        run: |
+          v=$(sed -n 's/^ *"httpcore2>=\([^,"]*\)[,"].*/\1/p' pyproject.toml)
+          [[ "$v" =~ ^[0-9]+(\.[0-9]+)*$ ]] || { echo "::error::no httpcore2 lower bound in pyproject.toml: '$v'"; exit 1; }
+          echo "LOWER_VERSION=$v" | tee -a "$GITHUB_ENV"
+      # Fails to resolve when pyproject.toml's httpx2 lower bound is above LOWER_VERSION.
+      - run: uv sync -P "httpx2==$LOWER_VERSION" -P "httpcore2==$LOWER_VERSION"
+      - name: Check the installed versions
+        run: |
+          for p in httpx2 httpcore2; do
+            v=$(uv pip show "$p" | sed -n 's/^Version: //p')
+            echo "$p $v"
+            [ "$v" = "$LOWER_VERSION" ] || { echo "::error::$p is $v, expected $LOWER_VERSION"; exit 1; }
           done
       - run: uv run --frozen pytest -q
 
@@ -109,7 +134,7 @@ jobs:
   ci-success:
     name: CI Success
     if: always()
-    needs: [check, test, test-newest, build, audit]
+    needs: [check, test, test-newest, test-oldest, build, audit]
     runs-on: ubuntu-latest
     steps:
       - run: |
