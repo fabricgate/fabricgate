@@ -1902,3 +1902,160 @@ def test_upload_a_storage_error_cut_off_while_read_is_a_network_error(monkeypatc
     )
     with pytest.raises(NetworkError, match="connection reset"):
         _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
+
+
+# ---- Read deadlines: a body sent slowly, each piece within the read timeout, is given up on (#234) ----
+
+
+class _Clock:
+    """Stands in for ``monotonic`` in registry_client; a test body moves it forward as it sends."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    from fabricgate.client import registry_client
+
+    fake = _Clock()
+    monkeypatch.setattr(registry_client, "monotonic", fake)
+    return fake
+
+
+def _slow(clock: _Clock, sent: list[int], seconds: float, count: int = 1000, chunk: bytes = _KIB):
+    """A body of *count* chunks, each sent *seconds* after the last: well within the read timeout."""
+    for i in range(count):
+        clock.now += seconds
+        sent.append(i)
+        yield chunk
+
+
+@pytest.mark.parametrize("call", _READS.values(), ids=_READS.keys())
+def test_a_response_sent_slowly_is_given_up_after_the_deadline(clock: _Clock, call) -> None:
+    from fabricgate.client.errors import FailureKind
+
+    sent: list[int] = []
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(
+                200, content=_slow(clock, sent, 1.0), headers={"Content-Type": "application/json"}, request=r
+            )
+        )
+    )
+    with pytest.raises(NetworkError, match="longer than 120 seconds") as exc_info:
+        call(client)
+    assert exc_info.value.kind == FailureKind.INFRA
+    assert len(sent) == 121  # given up at 121 s, not read to the end of the 1000 KiB
+
+
+def test_a_response_that_ends_within_the_deadline_is_read(clock: _Clock) -> None:
+    client = _make_client(
+        httpx2.MockTransport(lambda r: httpx2.Response(200, content=_slow(clock, [], 1.0, 120, b" "), request=r))
+    )
+    assert client.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq") == b" " * 120
+
+
+@pytest.mark.parametrize("call", [lambda c: c.get_version("ns", "d", "1.0.0"), _download], ids=["api", "download"])
+def test_an_error_body_sent_slowly_is_given_up_after_the_deadline(clock: _Clock, call) -> None:
+    sent: list[int] = []
+    client = _https_client(lambda r: httpx2.Response(500, content=_slow(clock, sent, 1.0, chunk=b"x"), request=r))
+    with pytest.raises(NetworkError, match="longer than 120 seconds"):
+        call(client)
+    assert len(sent) == 121
+
+
+def test_a_download_must_average_the_minimum_rate_over_its_length(clock: _Clock) -> None:
+    """64 KiB announced: 60 s + 64 KiB at 8 KiB/s = 68 s, whatever the size limit."""
+    from fabricgate.client.errors import FailureKind
+
+    sent: list[int] = []
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(
+                200, content=_slow(clock, sent, 2.0, 64), headers={"Content-Length": str(64 * 1024)}, request=r
+            )
+        )
+    )
+    with pytest.raises(NetworkError, match="longer than 68 seconds") as exc_info:
+        _download(client)
+    assert exc_info.value.kind == FailureKind.INFRA
+    assert len(sent) == 35  # given up at 70 s, half way through
+
+
+def test_a_download_without_a_length_is_budgeted_for_the_size_limit(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 64 * 1024)  # 60 s + 64 KiB at 8 KiB/s = 68 s
+    sent: list[int] = []
+    client = _make_client(
+        httpx2.MockTransport(lambda r: httpx2.Response(200, content=_slow(clock, sent, 2.0), request=r))
+    )
+    with pytest.raises(NetworkError, match="longer than 68 seconds"):
+        _download(client)
+    assert len(sent) == 35
+
+
+def test_a_download_is_not_held_to_the_api_deadline(clock: _Clock) -> None:
+    """1 MiB at 1 KiB per 0.15 s takes 154 s: past 120 s, within 60 s + 1 MiB at 8 KiB/s = 188 s."""
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(
+                200, content=_slow(clock, [], 0.15, 1024), headers={"Content-Length": str(1024 * 1024)}, request=r
+            )
+        )
+    )
+    assert len(_download(client)) == 1024 * 1024
+
+
+_GZIP_HEADER = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x00\xff"
+_EMPTY_DEFLATE_BLOCK = b"\x00\x00\x00\xff\xff"  # a stored block of no bytes: decodes to nothing
+
+
+@pytest.mark.parametrize(
+    ("call", "seconds"),
+    [(lambda c: c.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq"), 120), (_download, 68)],
+    ids=["api", "download"],
+)
+def test_a_compressed_body_that_decodes_to_nothing_is_given_up_too(
+    clock: _Clock, monkeypatch: pytest.MonkeyPatch, call, seconds: int
+) -> None:
+    """No decoded byte arrives, so neither the size limit nor a check on decoded chunks would ever end the read."""
+    import zlib
+
+    from fabricgate.client import registry_client
+
+    assert zlib.decompressobj(zlib.MAX_WBITS | 16).decompress(_GZIP_HEADER + _EMPTY_DEFLATE_BLOCK * 3) == b""
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 64 * 1024)
+    sent: list[int] = []
+
+    def _body():
+        yield _GZIP_HEADER
+        yield from _slow(clock, sent, 1.0, chunk=_EMPTY_DEFLATE_BLOCK)
+
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(200, content=_body(), headers={"Content-Encoding": "gzip"}, request=r)
+        )
+    )
+    with pytest.raises(NetworkError, match=f"longer than {seconds} seconds"):
+        call(client)
+    assert len(sent) == seconds + 1
+
+
+def test_upload_gives_up_on_a_storage_error_sent_slowly(clock: _Clock, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[int] = []
+    _patch_put(
+        monkeypatch,
+        lambda url, **_kw: httpx2.Response(
+            400, content=_slow(clock, sent, 1.0, chunk=b"x"), request=httpx2.Request("PUT", url)
+        ),
+    )
+    with pytest.raises(NetworkError, match=r"uploading design\.bit: .*longer than 120 seconds"):
+        _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
+    assert len(sent) == 121
