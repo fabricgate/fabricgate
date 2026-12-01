@@ -15,12 +15,17 @@ import yaml
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _RELEASE_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "release.yaml"
+_CI_WORKFLOW = _REPO_ROOT / ".github" / "workflows" / "ci.yaml"
+
+
+def _load_workflow(path: Path) -> dict:
+    wf = yaml.safe_load(path.read_text(encoding="utf-8"))
+    wf["on"] = wf.pop(True, wf.get("on"))  # PyYAML parses bare `on` as True
+    return wf
 
 
 def _release_workflow() -> dict:
-    wf = yaml.safe_load(_RELEASE_WORKFLOW.read_text(encoding="utf-8"))
-    wf["on"] = wf.pop(True, wf.get("on"))  # PyYAML parses bare `on` as True
-    return wf
+    return _load_workflow(_RELEASE_WORKFLOW)
 
 
 def _gh_glob_to_regex(pattern: str) -> str:
@@ -50,9 +55,14 @@ def test_release_ignores_prerelease_tags():
         assert not _release_tag_matches(tag), tag
 
 
-def test_release_ci_gate_grants_pull_requests_read():
-    ci_job = _release_workflow()["jobs"]["ci"]
-    assert ci_job.get("permissions", {}).get("pull-requests") == "read"
+def test_release_ci_gate_grants_ci_permissions():
+    release_wf = _release_workflow()
+    ci_wf = _load_workflow(_CI_WORKFLOW)
+    called_perms = ci_wf.get("permissions", {})
+    caller_perms = release_wf["jobs"]["ci"].get("permissions") or release_wf.get("permissions", {})
+    for scope, level in called_perms.items():
+        assert caller_perms.get(scope) == level, f"release.yaml must grant {scope}: {level} to ci.yaml"
+    assert set(caller_perms) == set(called_perms), "release.yaml should not grant unused permissions to ci.yaml"
 
 
 def test_no_registry_code_in_public_repo():

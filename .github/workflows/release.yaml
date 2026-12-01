@@ -26,18 +26,9 @@ permissions:
 jobs:
   ci:
     name: CI Gate
-    # ci.yaml declares `pull-requests: read`; a called workflow cannot request
-    # more than the calling job holds, so grant it explicitly here. Without
-    # this GitHub refuses to start the run at all (startup_failure, 0 jobs).
-    permissions:
-      contents: read
-      pull-requests: read
+    # ci.yaml runs every job unconditionally on workflow_call and only requires
+    # `contents: read`, which is already granted at the workflow level above.
     uses: ./.github/workflows/ci.yaml
-    with:
-      # In reusable workflows the `github` context is the caller's, so
-      # ci.yaml's paths-filter sees an empty diff on tag pushes and would
-      # skip every job. Force the full gate instead.
-      force_all: true
     secrets: inherit
 
   build:
