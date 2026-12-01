@@ -53,15 +53,26 @@ jobs:
       - run: uv run pytest -q --cov=fabricgate --cov-report=term-missing
 
   test-newest:
-    name: Test (newest httpx2 / httpcore2 allowed)
-    # The response deadline relies on private attributes of httpx2 and httpcore2, so besides the locked version run
-    # the tests on the newest one pyproject.toml allows. The lock is upgraded on the runner only.
+    name: Test (upper end of the httpx2 / httpcore2 range)
+    # The response deadline relies on private attributes of httpx2 and httpcore2. The test job runs the version in
+    # uv.lock, the lower end of pyproject.toml's range; this one runs the upper end, re-locked on the runner only.
+    # The version is pinned so that an upstream release cannot turn CI red. Raise it in the pull request that widens
+    # the range or takes a newer release.
     runs-on: ubuntu-latest
+    env:
+      UPPER_VERSION: "2.17.0" # httpx2 and httpcore2 are released together with the same version
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
-      - run: uv sync --upgrade-package httpx2 --upgrade-package httpcore2
-      - run: uv pip list | grep -E '^httpx2 |^httpcore2 '
+      # Fails to resolve when pyproject.toml's range excludes UPPER_VERSION.
+      - run: uv sync -P "httpx2==$UPPER_VERSION" -P "httpcore2==$UPPER_VERSION"
+      - name: Check the installed versions
+        run: |
+          for p in httpx2 httpcore2; do
+            v=$(uv pip show "$p" | sed -n 's/^Version: //p')
+            echo "$p $v"
+            [ "$v" = "$UPPER_VERSION" ] || { echo "::error::$p is $v, expected $UPPER_VERSION"; exit 1; }
+          done
       - run: uv run --frozen pytest -q
 
   build:
