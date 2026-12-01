@@ -7,6 +7,7 @@ import json
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
 from urllib.parse import quote
 
@@ -168,6 +169,17 @@ version or design detail, which stays under this limit even with every character
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 """How much of an error response the client reads; a longer body is not an error envelope."""
 
+RESPONSE_READ_SECONDS = 120.0
+"""How long the client reads a JSON response, Platform Manifest or error body before it gives up (a NetworkError).
+
+Counted from the start of the body; the ``timeout`` of :class:`RegistryClient` still bounds each read.
+"""
+
+DOWNLOAD_GRACE_SECONDS = 60.0
+MIN_DOWNLOAD_RATE = 8 * 1024
+"""Bytes per second an artifact download must average: it is given up (a NetworkError) after
+:data:`DOWNLOAD_GRACE_SECONDS` plus its Content-Length (or :data:`MAX_DOWNLOAD_BYTES`) at this rate."""
+
 
 def _is_loopback(host: str) -> bool:
     if host == "localhost":
@@ -194,11 +206,41 @@ def _unexpected_response(resp: httpx2.Response, expected: str) -> NetworkError:
     )
 
 
+class _ReadDeadline(httpx2.SyncByteStream):
+    """A response body that fails as a read timeout once *seconds* have passed since reading it began.
+
+    Checked on every chunk off the wire, so also when the chunks decode to nothing (empty compressed blocks).
+    A single read can still run past the deadline by up to the client's read timeout.
+    """
+
+    def __init__(self, stream: httpx2.SyncByteStream, seconds: float) -> None:
+        self._stream = stream
+        self._seconds = seconds
+
+    def __iter__(self) -> Iterator[bytes]:
+        deadline = monotonic() + self._seconds
+        for chunk in self._stream:
+            if monotonic() > deadline:
+                raise httpx2.ReadTimeout(f"reading the response took longer than {self._seconds:.0f} seconds")
+            yield chunk
+
+    def close(self) -> None:
+        self._stream.close()
+
+
+def _read_within(resp: httpx2.Response, seconds: float) -> None:
+    """Make reading streamed *resp*'s body fail as a read timeout once *seconds* have passed."""
+    assert isinstance(resp.stream, httpx2.SyncByteStream)  # the client is synchronous
+    resp.stream = _ReadDeadline(resp.stream, seconds)
+
+
 def _read_prefix(resp: httpx2.Response, limit: int) -> bytes:
     """Read streamed *resp*'s body until it is longer than *limit*; a longer result means it was cut off.
 
-    Decoded bytes are counted, so a small compressed body cannot expand past the limit.
+    Decoded bytes are counted, so a small compressed body cannot expand past the limit. Reading takes at most
+    :data:`RESPONSE_READ_SECONDS`.
     """
+    _read_within(resp, RESPONSE_READ_SECONDS)
     body = bytearray()
     for chunk in resp.iter_bytes():
         body += chunk
@@ -536,6 +578,8 @@ class RegistryClient:
         total = int(length) if length is not None and length.isdigit() else None
         if total is not None and total > MAX_DOWNLOAD_BYTES:
             raise too_large
+        expected = MAX_DOWNLOAD_BYTES if total is None else total
+        _read_within(resp, DOWNLOAD_GRACE_SECONDS + expected / MIN_DOWNLOAD_RATE)
         if on_progress is not None:
             on_progress(0, total)
         chunks: list[bytes] = []
