@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import time
 import traceback
 from contextlib import contextmanager
@@ -75,6 +76,14 @@ def _patch_put(monkeypatch: pytest.MonkeyPatch, put) -> None:
     monkeypatch.setattr(
         registry_client, "_storage_client", lambda _timeout: httpx2.Client(transport=httpx2.MockTransport(_handler))
     )
+
+
+def _assert_logged_without_signature(caplog: pytest.LogCaptureFixture, request_line: str) -> None:
+    """httpx2 logged *request_line* (method, URL cut down to its path), and no record has ``_SIGNED``'s signature."""
+    assert any(request_line in record.getMessage() for record in caplog.records)
+    for record in caplog.records:
+        assert "SECRET" not in record.getMessage()
+        assert "SECRET" not in repr(record.args)  # a handler may store the arguments rather than the message
 
 
 # ---------------------------------------------------------------------------
@@ -523,6 +532,33 @@ class TestArtifactUploads:
 
         with pytest.raises(NetworkError, match="BadDigest"):
             _make_client(_transport(200, {})).upload_artifact(ticket, b"tampered")
+
+    def test_upload_artifact_keeps_the_signature_out_of_the_log(self, monkeypatch, caplog) -> None:
+        """#266: httpx2 logs each request at INFO, so a program that turns that on must not get the presigned URL."""
+        from fabricgate.models.api.responses import ArtifactUploadTicket
+
+        _patch_put(monkeypatch, lambda url, **_kwargs: httpx2.Response(200, request=httpx2.Request("PUT", url)))
+        ticket = ArtifactUploadTicket(
+            filename="design.bit", sha256="a" * 64, url=f"https://user:pw@storage.example.com/put{_SIGNED}"
+        )
+
+        with caplog.at_level(logging.INFO):
+            _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
+
+        _assert_logged_without_signature(caplog, 'PUT https://storage.example.com/put "')
+
+    def test_other_requests_keep_their_url_in_the_log(self, monkeypatch, caplog) -> None:
+        """#266: only the client's requests to storage are cut down, not those of other httpx2 clients."""
+        from fabricgate.models.api.responses import ArtifactUploadTicket
+
+        _patch_put(monkeypatch, lambda url, **_kwargs: httpx2.Response(200, request=httpx2.Request("PUT", url)))
+        ticket = ArtifactUploadTicket(filename="design.bit", sha256="a" * 64, url="https://storage.example.com/put")
+        _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
+
+        with caplog.at_level(logging.INFO), httpx2.Client(transport=_transport(200, {})) as other:
+            other.get("https://example.test/search?q=kept")
+
+        assert any("GET https://example.test/search?q=kept " in record.getMessage() for record in caplog.records)
 
 
 class TestPublishVersion:
@@ -1639,6 +1675,42 @@ def test_download_stops_following_endless_redirects() -> None:
         _download(client)
     assert len(seen) == client._client.max_redirects + 1
     assert "SECRET" not in str(exc_info.value)  # a presigned URL is never quoted
+
+
+def test_download_keeps_the_signature_out_of_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    """#266: the redirect to storage carries a presigned URL, which httpx2 logs at INFO."""
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(307, headers={"Location": f"https://storage.test/obj{_SIGNED}"}, request=request)
+        return httpx2.Response(200, content=b"bits", request=request)
+
+    with caplog.at_level(logging.INFO):
+        assert _download(_https_client(_handler)) == b"bits"
+
+    _assert_logged_without_signature(caplog, 'GET https://storage.test/obj "')
+
+
+def test_download_leaves_the_requests_of_on_progress_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
+    """#266: only the redirect to storage is cut down, not a request the caller sends while the body is read."""
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(307, headers={"Location": f"https://storage.test/obj{_SIGNED}"}, request=request)
+        return httpx2.Response(200, content=b"bits", request=request)
+
+    with caplog.at_level(logging.INFO), httpx2.Client(transport=_transport(200, {})) as other:
+        _https_client(_handler).download_artifact(
+            "ns",
+            "d",
+            "1.0.0",
+            "xc7z020",
+            "pynq",
+            "a.bit",
+            on_progress=lambda *_: other.get("https://example.test/p?q=kept"),
+        )
+
+    assert any("GET https://example.test/p?q=kept " in record.getMessage() for record in caplog.records)
 
 
 def test_download_does_not_quote_an_unusable_location() -> None:

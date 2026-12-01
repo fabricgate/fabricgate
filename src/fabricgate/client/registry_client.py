@@ -5,6 +5,7 @@ from __future__ import annotations
 import functools
 import ipaddress
 import json
+import logging
 import ssl
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -374,6 +375,39 @@ def _storage_client(timeout: float) -> httpx2.Client:
     PUT that cannot be resumed if it is cut off.
     """
     return _hold_to_deadline(httpx2.Client(timeout=httpx2.Timeout(timeout, write=None)))
+
+
+_presigned: ContextVar[bool] = ContextVar("fabricgate_presigned_urls", default=False)
+
+
+class _PresignedURLFilter(logging.Filter):
+    """Cuts the URLs in httpx2's records down to scheme, host and path inside :func:`_presigned_urls`.
+
+    httpx2 logs each request's URL at INFO, and a presigned URL carries its signature in the query. Records of other
+    requests, the caller's own included, pass as they are.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if _presigned.get() and isinstance(record.args, tuple):
+            record.args = tuple(
+                arg.copy_with(userinfo=b"", query=None, fragment=None) if isinstance(arg, httpx2.URL) else arg
+                for arg in record.args
+            )
+        return True
+
+
+_PRESIGNED_URL_FILTER = _PresignedURLFilter()
+
+
+@contextmanager
+def _presigned_urls() -> Iterator[None]:
+    """Keep the URLs of the requests this thread sends in the block, which may be presigned, out of httpx2's log."""
+    logging.getLogger("httpx2").addFilter(_PRESIGNED_URL_FILTER)  # on first use, not at import; again is a no-op
+    token = _presigned.set(True)
+    try:
+        yield
+    finally:
+        _presigned.reset(token)
 
 
 class _ReadDeadline(httpx2.SyncByteStream):
@@ -805,7 +839,9 @@ class RegistryClient:
                             f"while downloading {filename}."
                         )
                     resp.close()
-                    resp = self._client.send(next_request, stream=True, follow_redirects=False)
+                    # Only the send: on_progress, the caller's code, runs later in this thread.
+                    with _presigned_urls():
+                        resp = self._client.send(next_request, stream=True, follow_redirects=False)
                 if 300 <= resp.status_code < 400:
                     # A 3xx left here (no usable Location, or too many hops) is an error, never an empty artifact.
                     # Not via _raise_for_status: it quotes Location, which here carries a presigned signature.
@@ -939,6 +975,7 @@ class RegistryClient:
             # One deadline from the wait for storage's answer to the end of an error body; sending is not counted.
             with (
                 _storage_client(self._timeout) as storage,
+                _presigned_urls(),
                 _within(RESPONSE_READ_SECONDS),
                 storage.stream("PUT", ticket.url, content=data, headers=ticket.headers) as resp,
             ):
