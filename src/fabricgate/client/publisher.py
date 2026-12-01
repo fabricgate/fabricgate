@@ -19,6 +19,7 @@ from fabricgate.client.validator import (
     sha256_digest,
     sha256_hex,
 )
+from fabricgate.models.common import load_yaml
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import NanopynqManifest, PlatformManifest, parse_platform_manifest
 
@@ -34,12 +35,12 @@ def _is_placeholder_sha256(sha256: str) -> bool:
     return len(sha256) == 64 and len(set(sha256)) == 1
 
 
-def _fill_placeholder_sha256(manifest: bytes, hashes: Mapping[str, str]) -> bytes:
-    """Return *manifest* with each placeholder artifact sha256 replaced by ``hashes[file]``.
+def _fill_placeholder_sha256(manifest: bytes, hashes: Mapping[str, str], name: str) -> bytes:
+    """Return *manifest* (the file *name*) with each placeholder artifact sha256 replaced by ``hashes[file]``.
 
     Parsed from the bytes rather than dumped from the model, so the other fields keep the values written.
     """
-    data = yaml.safe_load(manifest)
+    data = load_yaml(manifest)
     for value in data["artifacts"].values():
         for entry in value if isinstance(value, list) else [value]:
             if (
@@ -48,7 +49,17 @@ def _fill_placeholder_sha256(manifest: bytes, hashes: Mapping[str, str]) -> byte
                 and _is_placeholder_sha256(str(entry.get("sha256")))
             ):
                 entry["sha256"] = hashes[entry["file"]]
-    return yaml.safe_dump(data, sort_keys=False).encode()
+    return _dump_yaml(data, name)
+
+
+def _dump_yaml(data: object, name: str) -> bytes:
+    """*data* (from *name*) as YAML; dumping recurses deeper per level than loading, so what loaded may not dump."""
+    try:
+        return yaml.safe_dump(data, sort_keys=False).encode()
+    except RecursionError:
+        pass
+    # Raised outside the except: the RecursionError's frames hold the data.
+    raise PublishError(f"{name} is nested too deeply to rewrite")
 
 
 def _manifest_digest(manifest: bytes) -> str:
@@ -100,7 +111,7 @@ def check_npq(content: bytes, *, name: str, board: str, bitstream_file: str, bit
 
 def _read_yaml(path: Path) -> dict[str, Any]:
     with open(path, encoding="utf-8") as f:
-        data = yaml.safe_load(f)
+        data = load_yaml(f)
     if not isinstance(data, dict):
         msg = f"{path} is not a valid YAML mapping"
         raise PublishError(msg)
@@ -186,7 +197,7 @@ def collect_artifacts(
     index_data: dict[str, Any] | None = None
     if index_path is not None:
         files["index"] = index_path.read_bytes()
-        index_data = yaml.safe_load(files["index"])
+        index_data = load_yaml(files["index"])
     readme_path = project_dir / "README.md"
     if _project_file(project_dir, readme_path):
         # Checked here: push uploads the artifacts before the parts, so a refused readme would come too late.
@@ -289,7 +300,7 @@ def collect_artifacts(
                     f"({', '.join(sorted(filled))}). Fill them in before signing."
                 )
                 raise PublishError(msg)
-            manifest_bytes = _fill_placeholder_sha256(manifest_bytes, filled)
+            manifest_bytes = _fill_placeholder_sha256(manifest_bytes, filled, manifest_rel)
             files[f"platform:{platform_key}:manifest"] = manifest_bytes
 
         # `fabricgate build` writes a placeholder digest; anything else that differs was written by hand.
@@ -328,7 +339,7 @@ def collect_artifacts(
         raise PublishError(msg)
 
     if index_data is not None:
-        files["index"] = yaml.safe_dump(index_data, sort_keys=False).encode()
+        files["index"] = _dump_yaml(index_data, "The Design Index")
     return files
 
 
@@ -345,7 +356,7 @@ def promote_platforms(files: Mapping[str, bytes], promotions: Mapping[str, str])
     changes the bytes its signature covers. Neither can a nanopynq manifest:
     its ``.npq`` names the board too and is not rewritten.
     """
-    index = yaml.safe_load(files["index"])
+    index = load_yaml(files["index"])
     targets = list(promotions.values())
     kept = {entry["platform"] for entry in index["platforms"]} - set(promotions)
     clash = sorted({t for t in targets if targets.count(t) > 1} | (set(targets) & kept))
@@ -365,7 +376,7 @@ def promote_platforms(files: Mapping[str, bytes], promotions: Mapping[str, str])
             promoted[key] = data
             continue
         if part == "manifest":
-            manifest = yaml.safe_load(data)
+            manifest = load_yaml(data)
             if manifest.get("attestation"):
                 msg = (
                     f"Cannot promote {platform_id}: its manifest is signed (attestation) and promotion "
@@ -379,11 +390,11 @@ def promote_platforms(files: Mapping[str, bytes], promotions: Mapping[str, str])
                 )
                 raise PublishError(msg)
             manifest["board"] = new_id.split("/", 1)[0]
-            data = yaml.safe_dump(manifest, sort_keys=False).encode()
+            data = _dump_yaml(manifest, f"The manifest of {platform_id}")
             for entry in index["platforms"]:
                 if entry["platform"] == platform_id:
                     entry["platform"] = new_id
                     entry["digest"] = _manifest_digest(data)
         promoted[f"platform:{new_id}:{part}"] = data
-    promoted["index"] = yaml.safe_dump(index, sort_keys=False).encode()
+    promoted["index"] = _dump_yaml(index, "The Design Index")
     return promoted

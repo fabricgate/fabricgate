@@ -11,7 +11,6 @@ import logging
 import posixpath
 from typing import TYPE_CHECKING, Annotated, Literal, Self, Union
 
-import yaml
 from pydantic import ConfigDict, Discriminator, Field, Tag, TypeAdapter, model_validator
 
 from fabricgate.models.common import (
@@ -21,6 +20,7 @@ from fabricgate.models.common import (
     FabricGateModel,
     PlatformId,
     SemVer,
+    load_yaml,
 )
 
 logger = logging.getLogger(__name__)
@@ -449,5 +449,5 @@ _platform_manifest_adapter: TypeAdapter[PlatformManifest] = TypeAdapter(Platform
 
 def parse_platform_manifest(content: str) -> PlatformManifest:
     """Parse a Platform Manifest from YAML, selecting the correct runtime model."""
-    data = yaml.safe_load(content)
+    data = load_yaml(content)
     return _platform_manifest_adapter.validate_python(data)

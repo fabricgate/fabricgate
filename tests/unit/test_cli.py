@@ -212,10 +212,16 @@ def test_info_text_shows_platform_details(monkeypatch, tmp_path) -> None:
     )
 
 
-def test_info_text_survives_an_unreadable_board_db(monkeypatch, tmp_path) -> None:
+# Far deeper than PyYAML (about 500 levels) and json (1000 on 3.11, 10000 on 3.12 and 3.13) recurse (#248).
+_TOO_DEEP = 100_000
+_TOO_DEEP_YAML = "x: " + "[" * _TOO_DEEP + "]" * _TOO_DEEP
+
+
+@pytest.mark.parametrize("custom_text", ["boards: [\n", pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply")])
+def test_info_text_survives_an_unreadable_board_db(monkeypatch, tmp_path, custom_text: str) -> None:
     """The board name is only a label: a broken custom.yaml leaves it out instead of failing info."""
     broken = tmp_path / "custom.yaml"
-    broken.write_text("boards: [\n")
+    broken.write_text(custom_text)
     monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "none.yaml")
     monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", broken)
     monkeypatch.setattr("fabricgate.cli.commands.info.sdk_api.info", lambda *_a, **_k: _info_with_details())
@@ -491,6 +497,13 @@ _DAMAGED_CREDENTIALS = {
     "not-utf8": json.dumps(
         {_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN, "note": "caf\xe9"}}, ensure_ascii=False
     ).encode("latin-1"),
+    "nested-too-deeply": (
+        json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN}})[:-2]
+        + ', "x": '
+        + "[" * _TOO_DEEP
+        + "]" * _TOO_DEEP
+        + "}}"
+    ).encode(),
 }
 _STORE_COMMANDS = {
     "token list": ["token", "list"],
@@ -4045,7 +4058,14 @@ def test_yank_uses_fabricgate_token_env_and_never_prints_it(monkeypatch) -> None
 
 
 @pytest.mark.parametrize(
-    "config_text", ["registry_url: https://x\n", "registry: [\n", "https://x/api/v1\n", "- registry: https://x\n"]
+    "config_text",
+    [
+        "registry_url: https://x\n",
+        "registry: [\n",
+        "https://x/api/v1\n",
+        "- registry: https://x\n",
+        pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply"),
+    ],
 )
 def test_invalid_config_is_reported_without_traceback(monkeypatch, tmp_path, config_text: str) -> None:
     """#69: an unknown key or a YAML error in config.yaml is one error line and exit 3."""

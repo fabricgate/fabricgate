@@ -14,7 +14,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from fabricgate.models.common import FabricGateModel
+from fabricgate.models.common import FabricGateModel, load_yaml
 
 __all__ = [
     "BoardDb",
@@ -120,7 +120,7 @@ def _parse_bundled_official() -> list[BoardEntry]:
 
 def _parse_db_file(path: Path) -> list[BoardEntry]:
     """Parse a Board DB YAML file and return its board entries."""
-    data: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+    data: Any = load_yaml(path.read_text(encoding="utf-8"))
     return BoardDbFile.model_validate(data).boards
 
 

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated
+from typing import IO, Annotated, Any
 
+import yaml
 from pydantic import BaseModel, ConfigDict, Field
 
 # ---------------------------------------------------------------------------
@@ -43,6 +44,21 @@ def reject_unsafe_html(value: str | None) -> str | None:
     if _UNSAFE_HTML_RE.search(value):
         raise ValueError("HTML tags and unsafe content are not permitted in this field")
     return value
+
+
+# ---------------------------------------------------------------------------
+# YAML
+# ---------------------------------------------------------------------------
+
+
+def load_yaml(stream: str | bytes | IO[str]) -> Any:
+    """``yaml.safe_load``, with a document nested too deeply as a ``yaml.YAMLError`` instead of a ``RecursionError``."""
+    try:
+        return yaml.safe_load(stream)
+    except RecursionError:
+        pass
+    # Raised outside the except: the RecursionError's frames hold the document.
+    raise yaml.YAMLError("the YAML is nested too deeply")
 
 
 # ---------------------------------------------------------------------------
