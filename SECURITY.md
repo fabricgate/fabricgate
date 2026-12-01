@@ -2,10 +2,7 @@
 
 ## Supported versions
 
-| Version | Supported |
-| ------- | --------- |
-| 0.1.x   | yes       |
-| < 0.1   | no        |
+Security fixes go into the latest minor release line only (for example 0.8.x while 0.8 is the latest). Older releases are not patched; please upgrade to the latest release.
 
 ## Reporting a vulnerability
 
