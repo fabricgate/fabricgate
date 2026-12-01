@@ -825,7 +825,7 @@ class TestPublisher:
         manifest_data = {
             "schema": "fabricgate-platform/v1",
             "runtime": "pynq",
-            "board": "pynq-z2",
+            "board": "xc7z020",
             "design_ref": "test-ns/blink:1.0.0",
             "artifacts": {
                 "bitstream": {"file": "design.bit", "sha256": bit_sha},
@@ -929,7 +929,7 @@ class TestPublisher:
         manifest_data = {
             "schema": "fabricgate-platform/v1",
             "runtime": "pynq",
-            "board": "pynq-z2",
+            "board": "xc7z020",
             "design_ref": "test-ns/blink:1.0.0",
             "artifacts": {
                 "bitstream": {"file": "missing.bit", "sha256": "a" * 64},
@@ -963,7 +963,7 @@ class TestPublisher:
         manifest_data = {
             "schema": "fabricgate-platform/v1",
             "runtime": "pynq",
-            "board": "pynq-z2",
+            "board": "xc7z020",
             "design_ref": "test-ns/blink:1.0.0",
             "artifacts": {
                 "bitstream": {"file": "design.bit", "sha256": wrong_sha},
@@ -1000,7 +1000,7 @@ class TestPublisher:
         manifest_data = {
             "schema": "fabricgate-platform/v1",
             "runtime": "linux-fpgamgr",
-            "board": "test-board",
+            "board": "xc7z020",
             "design_ref": "test-ns/blink:1.0.0",
             "artifacts": {
                 "bitstream": {"file": "design.bin", "sha256": bit_sha},
@@ -1169,7 +1169,7 @@ def test_collect_artifacts_fills_placeholder_in_lists(tmp_path: Path) -> None:
     manifest_data = {
         "schema": "fabricgate-platform/v1",
         "runtime": "linux-fpgamgr",
-        "board": "test-board",
+        "board": "xc7z020",
         "design_ref": "test-ns/blink:1.0.0",
         "artifacts": {
             "bitstream": {"file": "design.bin", "sha256": bit_sha},
@@ -1523,6 +1523,10 @@ def test_collect_artifacts_skips_the_family_check_with_a_damaged_board_db(
     # A second platform with a device_family: the Board DB is loaded, and the warning given, once per push.
     project = tmp_path / "project"
     shutil.copytree(project / "xc7z020" / "pynq", project / "pynq-z2" / "pynq")
+    copied_manifest = project / "pynq-z2" / "pynq" / "manifest.yaml"
+    copied_data = yaml.safe_load(copied_manifest.read_text())
+    copied_data["board"] = "pynq-z2"
+    copied_manifest.write_text(yaml.safe_dump(copied_data))
     idx_path = project / "fabricgate-index.yaml"
     idx_data = yaml.safe_load(idx_path.read_text())
     idx_data["platforms"].append({**idx_data["platforms"][0], "platform": "pynq-z2/pynq"})
@@ -1781,3 +1785,78 @@ def test_cache_files_follow_the_umask(tmp_path: Path) -> None:
     blob = tmp_path / "blobs" / "sha256" / hashlib.sha256(b"bits").hexdigest()
     assert (tmp_path / "index.json").stat().st_mode & 0o777 == 0o664
     assert blob.stat().st_mode & 0o777 == 0o664
+
+
+def test_collect_artifacts_rejects_mismatched_design_ref(tmp_path: Path) -> None:
+    """#207: manifest design_ref must match <index.name>:<index.version>."""
+    TestPublisher()._write_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text())
+    data["design_ref"] = "test-ns/blink:0.9.0"
+    manifest_path.write_text(yaml.safe_dump(data))
+
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match=r"xc7z020/pynq.*design_ref") as exc_info:
+        collect_artifacts(tmp_path, idx)
+    assert "test-ns/blink:0.9.0" in str(exc_info.value)
+    assert "test-ns/blink:1.0.0" in str(exc_info.value)
+
+
+def test_collect_artifacts_rejects_mismatched_board(tmp_path: Path) -> None:
+    """#207: manifest board must match the board ID of the platform entry."""
+    TestPublisher()._write_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text())
+    data["board"] = "pynq-z2"
+    manifest_path.write_text(yaml.safe_dump(data))
+
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match=r"xc7z020/pynq.*board") as exc_info:
+        collect_artifacts(tmp_path, idx)
+    assert "pynq-z2" in str(exc_info.value)
+    assert "xc7z020" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "extra_yaml",
+    [
+        "pynq_version: &ver '>=3.0.1'\n",
+        "interfaces:\n  - &iface\n    name: gpio0\n    type: axi-lite\n  - *iface\n",
+        "interfaces:\n  - &iface\n    name: gpio0\n    type: axi-lite\n  - <<: *iface\n    name: gpio1\n",
+    ],
+    ids=["anchor-only", "anchor-and-alias", "merge-alias"],
+)
+def test_collect_artifacts_rejects_yaml_anchors_and_aliases(tmp_path: Path, extra_yaml: str) -> None:
+    """#207: platform manifests must not use YAML anchors or aliases."""
+    TestPublisher()._write_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    manifest_path.write_text(manifest_path.read_text() + extra_yaml)
+
+    idx, _ = load_design_index(tmp_path)
+    with pytest.raises(PublishError, match=r"xc7z020/pynq.*YAML anchors and aliases"):
+        collect_artifacts(tmp_path, idx)
+
+
+def test_collect_artifacts_allows_ampersand_and_asterisk_in_strings_and_comments(tmp_path: Path) -> None:
+    """#207: & and * inside scalar strings or comments are not YAML anchors or aliases."""
+    TestPublisher()._write_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    manifest_path.write_text(
+        "# comment with &anchor and *alias\n"
+        + manifest_path.read_text()
+        + "interfaces:\n  - name: gpio0\n    type: axi-lite\n    description: 'uses &a and *b'\n"
+    )
+
+    idx, _ = load_design_index(tmp_path)
+    files = collect_artifacts(tmp_path, idx)
+    assert "platform:xc7z020/pynq:manifest" in files
+
+
+def test_load_design_index_rejects_yaml_anchors_and_aliases(tmp_path: Path) -> None:
+    """#207: design index must not use YAML anchors or aliases."""
+    TestPublisher()._write_project(tmp_path)
+    index_path = tmp_path / "fabricgate-index.yaml"
+    index_path.write_text(index_path.read_text().replace("summary: Test design", "summary: &s Test design"))
+
+    with pytest.raises(PublishError, match="YAML anchors and aliases"):
+        load_design_index(tmp_path)

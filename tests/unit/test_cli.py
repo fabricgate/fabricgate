@@ -4563,6 +4563,49 @@ def test_push_refuses_a_device_family_not_in_board_id_form(tmp_path, args: list[
     assert "--yes" not in result.stderr  # not "--yes requires axi-only design" (exit 1)
 
 
+@pytest.mark.parametrize("args", [[], ["--yes"]], ids=["plain", "yes"])
+@pytest.mark.parametrize(
+    ("mutator", "expected_field"),
+    [
+        ("design_ref", "design_ref"),
+        ("board", "board"),
+        ("anchor", "YAML anchors and aliases"),
+    ],
+)
+def test_push_rejects_manifest_precheck_failures_with_exit_3(
+    tmp_path: Path, args: list[str], mutator: str, expected_field: str
+) -> None:
+    """#207: push fails with exit 3 naming the platform and mismatching field before any upload."""
+    board = "custom-xczu7ev-ffvc1156"
+    platform = f"{board}/pynq"
+    platform_dir = tmp_path / board / "pynq"
+    platform_dir.mkdir(parents=True)
+    artifacts = {}
+    for kind, name in (("bitstream", "design.bit"), ("hwh", "design.hwh")):
+        (platform_dir / name).write_bytes(name.encode())
+        artifacts[kind] = {"file": name, "sha256": hashlib.sha256(name.encode()).hexdigest()}
+    manifest: dict[str, object] = {
+        "runtime": "pynq",
+        "board": "zcu104" if mutator == "board" else board,
+        "device_family": "xczu7ev",
+        "design_ref": "ns/x:0.9.0" if mutator == "design_ref" else "ns/x:1.0.0",
+        "design_portability": "axi-only",
+        "artifacts": artifacts,
+    }
+    manifest_text = yaml.safe_dump(manifest)
+    if mutator == "anchor":
+        manifest_text += "pynq_version: &v '>=3.0.1'\n"
+    (platform_dir / "manifest.yaml").write_text(manifest_text)
+    (tmp_path / "fabricgate-index.yaml").write_text(_INDEX.replace("zcu104/pynq", platform))
+
+    result = CliRunner().invoke(main, ["push", str(tmp_path), *args], env=_CLOSED)
+
+    assert result.exit_code == 3, result.output
+    assert platform in result.stderr
+    assert expected_field in result.stderr
+    assert "--yes" not in result.stderr
+
+
 def test_config_that_is_not_utf8_is_invalid_configuration(monkeypatch, tmp_path) -> None:
     """#161: a Shift-JIS comment in config.yaml is reported, not a UnicodeDecodeError."""
     import fabricgate.client.config as config_mod

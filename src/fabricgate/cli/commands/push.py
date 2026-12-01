@@ -14,7 +14,7 @@ from pydantic import TypeAdapter, ValidationError
 from fabricgate.cli.exit_codes import exit_with, sdk_errors
 from fabricgate.cli.formatting import sanitize
 from fabricgate.client.errors import FailureKind
-from fabricgate.models.common import PlatformId
+from fabricgate.models.common import PlatformId, has_yaml_anchors_or_aliases
 from fabricgate.sdk import api as sdk_api
 
 _PLATFORM_ID_ADAPTER: TypeAdapter[str] = TypeAdapter(PlatformId)
@@ -58,11 +58,22 @@ def _detect_platforms(directory: Path) -> list[_PlatformInfo]:
         manifest_path = directory / platform_id / "manifest.yaml"
         if manifest_path.exists():
             try:
-                manifest = parse_platform_manifest(manifest_path.read_text(encoding="utf-8"))
+                manifest_text = manifest_path.read_text(encoding="utf-8")
+                if has_yaml_anchors_or_aliases(manifest_text):
+                    return []
+                manifest = parse_platform_manifest(manifest_text)
             except (OSError, ValueError, yaml.YAMLError):
                 # No promotion from the board ID alone: --yes would report that instead of the manifest's error.
                 return []
             else:
+                if manifest.board != board_id:
+                    return []
+                if (
+                    hasattr(index, "name")
+                    and hasattr(index, "version")
+                    and str(manifest.design_ref) != f"{index.name}:{index.version}"
+                ):
+                    return []
                 info.device_family = getattr(manifest, "device_family", None)
                 info.design_portability = getattr(manifest, "design_portability", None)
         infos.append(info)
