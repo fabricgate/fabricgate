@@ -173,8 +173,8 @@ _MAX_ERROR_BODY_BYTES = 64 * 1024
 """How much of an error response the client reads; a longer body is not an error envelope."""
 
 RESPONSE_READ_SECONDS = 120.0
-"""How long the client waits for and reads a JSON response, Platform Manifest or error body before it gives up
-(a NetworkError).
+"""How long the client waits for and reads a JSON response, Platform Manifest or error body, or storage's answer to
+an artifact upload, before it gives up (a NetworkError).
 
 Counted from when it starts waiting for the response, so the response headers count too (see :class:`_Deadline`);
 the ``timeout`` of :class:`RegistryClient` still bounds each read.
@@ -332,6 +332,28 @@ class _DeadlineBackend(httpcore2.NetworkBackend):
 
     def sleep(self, seconds: float) -> None:
         self._backend.sleep(seconds)
+
+
+def _hold_to_deadline(client: httpx2.Client) -> httpx2.Client:
+    """Open *client*'s connections through :class:`_DeadlineBackend`: the backend of each pool it built, the proxies'.
+
+    A transport= of our own would turn off the proxies from the environment; without the private attributes, the
+    body deadline alone remains.
+    """
+    for transport in (getattr(client, "_transport", None), *getattr(client, "_mounts", {}).values()):
+        pool: Any = getattr(transport, "_pool", None)
+        if isinstance(getattr(pool, "_network_backend", None), httpcore2.NetworkBackend):
+            pool._network_backend = _DeadlineBackend(pool._network_backend)
+    return client
+
+
+def _storage_client(timeout: float) -> httpx2.Client:
+    """A client for an artifact upload, held to the deadline like RegistryClient's but without its headers (the token).
+
+    No write deadline: a 256MB artifact on a slow uplink takes far longer than *timeout*, and the upload is a single
+    PUT that cannot be resumed if it is cut off.
+    """
+    return _hold_to_deadline(httpx2.Client(timeout=httpx2.Timeout(timeout, write=None)))
 
 
 class _ReadDeadline(httpx2.SyncByteStream):
@@ -583,12 +605,7 @@ class RegistryClient:
                 f"Refusing to send credentials over plain http to {url.host}. "
                 "Use an https:// registry URL (plain http is allowed only for localhost)."
             )
-        # A transport= of our own would turn off the proxies from the environment, so wrap the backend of each pool
-        # httpx2 built (the proxies' too); without the private attributes, the body deadline alone remains.
-        for transport in (getattr(self._client, "_transport", None), *getattr(self._client, "_mounts", {}).values()):
-            pool: Any = getattr(transport, "_pool", None)
-            if isinstance(getattr(pool, "_network_backend", None), httpcore2.NetworkBackend):
-                pool._network_backend = _DeadlineBackend(pool._network_backend)
+        _hold_to_deadline(self._client)
 
     def close(self) -> None:
         self._client.close()
@@ -844,24 +861,20 @@ class RegistryClient:
                 f"Refusing to upload {ticket.filename}: the registry handed out a URL that is not https."
             )
         try:
-            with httpx2.stream(
-                "PUT",
-                ticket.url,
-                content=data,
-                headers=ticket.headers,
-                # No write deadline: a 256MB artifact on a slow uplink takes
-                # far longer than the request timeout, and the upload is a
-                # single PUT that cannot be resumed if it is cut off.
-                timeout=httpx2.Timeout(self._timeout, write=None),
-            ) as resp:
+            # One deadline from the wait for storage's answer to the end of an error body; sending is not counted.
+            with (
+                _storage_client(self._timeout) as storage,
+                _within(RESPONSE_READ_SECONDS),
+                storage.stream("PUT", ticket.url, content=data, headers=ticket.headers) as resp,
+            ):
                 if resp.is_success:
                     return
                 # Only the start of the error is shown: read a bounded prefix, never an endless body.
                 detail = _read_prefix(resp, _MAX_ERROR_BODY_BYTES).decode(errors="replace")
         except (httpx2.HTTPError, OSError) as exc:
-            # ``httpx2.stream`` builds its own client, so it can hit the same OSError as ``__init__``.
+            # Building the storage client can hit the same OSError as ``__init__``.
             raise NetworkError(f"Network error uploading {ticket.filename}: {exc}") from exc
-        # httpx2.stream does not follow redirects, so a 3xx means nothing was stored.
+        # The storage client does not follow redirects, so a 3xx means nothing was stored.
         # 400 BadDigest means the bytes did not match the signed digest.
         raise NetworkError(f"Upload of {ticket.filename} failed with {resp.status_code}: {detail[:200]}")
 
