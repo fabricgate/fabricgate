@@ -560,6 +560,35 @@ class TestArtifactUploads:
 
         assert any("GET https://example.test/search?q=kept " in record.getMessage() for record in caplog.records)
 
+    def test_upload_artifact_keeps_the_signature_out_of_debug_logs(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """#271: at DEBUG level, httpcore2 must not log a presigned upload URL or its headers."""
+        from fabricgate.models.api.responses import ArtifactUploadTicket
+
+        def _accept_put(conn) -> None:
+            conn.recv(65536)
+            conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+
+        with _server(_accept_put, monkeypatch) as url:
+            origin = url.removesuffix("/api/v1")
+            ticket = ArtifactUploadTicket(
+                filename="design.bit",
+                sha256="a" * 64,
+                url=f"{origin}/put{_SIGNED}",
+                headers={"x-amz-checksum-sha256": "b64"},
+            )
+            with (
+                caplog.at_level(logging.DEBUG),
+                caplog.at_level(logging.DEBUG, logger="httpcore2"),
+                caplog.at_level(logging.DEBUG, logger="httpx2"),
+                RegistryClient(base_url=url, timeout=5) as client,
+            ):
+                client.upload_artifact(ticket, b"data")
+
+        _assert_logged_without_signature(caplog, f'PUT {origin}/put "')
+        assert "SECRET" not in caplog.text
+
 
 class TestPublishVersion:
     def test_returns_publish_response(self) -> None:
@@ -1711,6 +1740,73 @@ def test_download_leaves_the_requests_of_on_progress_in_the_log(caplog: pytest.L
         )
 
     assert any("GET https://example.test/p?q=kept " in record.getMessage() for record in caplog.records)
+
+
+def test_download_keeps_the_signature_out_of_httpcore2_debug_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#271: at DEBUG level, httpcore2.http11 logs response headers including the redirect's presigned Location."""
+
+    def _serve_storage(conn) -> None:
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 4\r\n\r\nbits")
+
+    with _server(_serve_storage, monkeypatch) as storage_url:
+        storage_origin = storage_url.removesuffix("/api/v1")
+        location = f"{storage_origin}/obj{_SIGNED}"
+
+        def _serve_registry(conn) -> None:
+            conn.recv(65536)
+            conn.sendall(
+                (
+                    "HTTP/1.1 307 Temporary Redirect\r\n"
+                    f"Location: {location}\r\n"
+                    "Connection: close\r\n"
+                    "Content-Length: 0\r\n\r\n"
+                ).encode()
+            )
+
+        with (
+            _server(_serve_registry, monkeypatch) as registry_url,
+            caplog.at_level(logging.DEBUG),
+            caplog.at_level(logging.DEBUG, logger="httpcore2"),
+            caplog.at_level(logging.DEBUG, logger="httpx2"),
+            RegistryClient(base_url=registry_url, timeout=5) as client,
+        ):
+            assert _download(client) == b"bits"
+
+    _assert_logged_without_signature(caplog, f'GET {storage_origin}/obj "')
+    assert "SECRET" not in caplog.text
+
+
+def test_other_requests_keep_httpcore2_debug_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """#271: httpcore2 DEBUG records are suppressed only during presigned artifact transfers."""
+
+    def _serve(conn) -> None:
+        conn.recv(65536)
+        conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n\r\nok")
+
+    with _server(_serve, monkeypatch) as url:
+        origin = url.removesuffix("/api/v1")
+        with RegistryClient(base_url=url, timeout=5) as client:
+            assert _download(client) == b"ok"
+
+        with (
+            caplog.at_level(logging.DEBUG),
+            caplog.at_level(logging.DEBUG, logger="httpcore2"),
+            caplog.at_level(logging.DEBUG, logger="httpx2"),
+            httpx2.Client(timeout=5) as other,
+        ):
+            resp = other.get(f"{origin}/plain?q=kept")
+            assert resp.content == b"ok"
+
+    assert any(
+        record.name == "httpcore2.http11" and "receive_response_headers.complete" in record.getMessage()
+        for record in caplog.records
+    )
+    assert any(f"GET {origin}/plain?q=kept " in record.getMessage() for record in caplog.records)
 
 
 def test_download_does_not_quote_an_unusable_location() -> None:
