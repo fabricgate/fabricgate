@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from fabricgate.client.registry_client import RegistryClient
+from fabricgate.client.resolver import family_fallback_platform
 from fabricgate.models.cli import WatchResult
 from fabricgate.sdk._helpers import (
     ExitKind,
@@ -45,9 +46,15 @@ def watch(
         raise SDKError("<design-ref> and --shell are mutually exclusive.", code=ExitKind.INVALID)
 
     ref = (shell or design_ref) or ""
-    namespace, design, _ = _parse_design_ref_optional_version(ref)
-    if since_version:
-        # Before any request: "1.0.0-rc.1" is not a registry version and must not pass as 1.0.0.
+    namespace, design, version = _parse_design_ref_optional_version(ref)
+    if version is not None:
+        # spec §3.8b: the ref is namespace/design; a version in it used to be dropped without a word.
+        raise SDKError(
+            f"Invalid design ref: {ref}. watch takes namespace/design; give the version with --since-version.",
+            code=ExitKind.INVALID,
+        )
+    if since_version is not None:
+        # Before any request: "1.0.0-rc.1" (or "") is not a registry version and must not pass as 1.0.0.
         _validate_semver(since_version)
 
     with _registry_errors(), RegistryClient(base_url=registry, token=token) as client:
@@ -55,13 +62,17 @@ def watch(
 
     full_name = f"{namespace}/{design}"
 
-    # The API does not promise an order: pick the highest semver among non-yanked versions.
     active_versions = [v for v in response.versions if not v.yanked]
+    if platform:
+        # As pull resolves it: the platform itself, or the generic-{device_family} build that serves it.
+        wanted = {platform, family_fallback_platform(platform)}
+        active_versions = [v for v in active_versions if wanted.intersection(v.platforms)]
+    # The API does not promise an order: pick the highest semver among non-yanked versions.
     latest_version = (
         max(active_versions, key=lambda v: _parse_semver_tuple(v.version)).version if active_versions else None
     )
 
-    if not since_version:
+    if since_version is None:
         # No version filter — just confirm the design exists and show latest
         return WatchResult(
             design_name=full_name,
@@ -77,8 +88,6 @@ def watch(
     for ver_summary in active_versions:
         ver_tuple = _parse_semver_tuple(ver_summary.version)
         if ver_tuple <= since_tuple:
-            continue
-        if platform and platform not in ver_summary.platforms:
             continue
         matching.append((ver_tuple, ver_summary.version, list(ver_summary.platforms)))
 

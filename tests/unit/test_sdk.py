@@ -60,7 +60,7 @@ def _no_stored_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     resolution override this stub with their own ``monkeypatch.setattr`` (test
     bodies run after autouse fixtures, so their patch wins).
     """
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
     monkeypatch.delenv("FABRICGATE_TOKEN", raising=False)
 
 
@@ -141,7 +141,8 @@ class _FakeRegistryClient:
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        # The registry's digest of the manifest it serves; pull checks it (#203).
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -335,7 +336,7 @@ class _FakeGenericOnlyRegistryClient(_FakeRegistryClient):
                 "platforms": [
                     {
                         "platform": "generic-xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -454,6 +455,22 @@ class _FakeLoginRegistryClient:
         )
 
 
+@pytest.fixture()
+def fake_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
+    """``time.sleep`` advances ``time.monotonic`` instead of waiting; returns the sleeps."""
+    now = [0.0]
+    sleeps: list[float] = []
+
+    def _sleep(seconds: float) -> None:
+        sleeps.append(seconds)
+        now[0] += seconds
+
+    monkeypatch.setattr(_sdk_auth_mod.time, "sleep", _sleep)
+    monkeypatch.setattr(_sdk_auth_mod.time, "monotonic", lambda: now[0])
+    return sleeps
+
+
+@pytest.mark.usefixtures("fake_clock")
 def test_login_device_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
     # Override save_credentials to write to temp path instead of real keyring
@@ -474,6 +491,7 @@ def test_login_device_flow(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> N
     assert codes[0] == ("https://example.com/device", "ABCD-EFGH")
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_saves_credentials(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
 
@@ -523,6 +541,7 @@ class _AuthDeclinedClient(_FakeLoginRegistryClient):
         )
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_slow_down_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     """SLOW_DOWN → intervalが増加しリトライが成功する。"""
     _patch_all_rc(monkeypatch, _SlowDownThenSucceedClient)
@@ -532,6 +551,7 @@ def test_login_slow_down_retry(monkeypatch: pytest.MonkeyPatch) -> None:
     assert result.registry == "https://example.com/api/v1"
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_auth_declined_raises_sdk_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """非AUTHORIZATION_PENDINGエラーでSDKErrorが発生する。"""
     _patch_all_rc(monkeypatch, _AuthDeclinedClient)
@@ -568,8 +588,8 @@ def _login_over_mock_http(
         return httpx2.Response(status, json=body, headers=headers)
 
     class _MockTransportClient(RegistryClient):
-        def __init__(self, base_url: str, token: str | None = None) -> None:
-            super().__init__(base_url=base_url, token=token)
+        def __init__(self, base_url: str, token: str | None = None, **kwargs: Any) -> None:
+            super().__init__(base_url=base_url, token=token, **kwargs)
             self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(handler))
 
     sleeps: list[float] = []
@@ -637,6 +657,160 @@ def test_login_slow_down_still_adds_five_seconds(monkeypatch: pytest.MonkeyPatch
     assert sleeps == [5, 10, 10]
 
 
+class _DeviceFieldsClient(_FakeLoginRegistryClient):
+    """Device response with the test's fields; then pending (or *pending_code*) until *approve_after* polls."""
+
+    device: ClassVar[dict[str, Any]] = {}
+    pending_code: ClassVar[str] = "AUTHORIZATION_PENDING"
+    approve_after: ClassVar[int | None] = 2
+
+    def device_authorization(self) -> dict[str, Any]:
+        return {"device_code": "D", "user_code": "U", "verification_uri": "https://x/d", **type(self).device}
+
+    def token_exchange(self, **_kwargs: str) -> LoginResponse:
+        from fabricgate.client.registry_client import RegistryError
+        from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+
+        self._poll_count += 1
+        if type(self).approve_after is None or self._poll_count < type(self).approve_after:
+            raise RegistryError(400, ErrorResponse(error=ErrorDetail(code=type(self).pending_code, message="")))
+        return LoginResponse(token="tok", expires_at=datetime(2026, 12, 31, tzinfo=UTC), scopes=[])
+
+
+def _device_client(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    pending_code: str = "AUTHORIZATION_PENDING",
+    approve_after: int | None = 2,
+    **device: Any,
+) -> None:
+    client = type(
+        "_C", (_DeviceFieldsClient,), {"device": device, "pending_code": pending_code, "approve_after": approve_after}
+    )
+    _patch_all_rc(monkeypatch, client)
+    monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda cred, path=None: None)
+
+
+@pytest.mark.parametrize("pending_code", ["AUTHORIZATION_PENDING", "SLOW_DOWN"])
+def test_login_stops_polling_when_the_device_code_expires(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], pending_code: str
+) -> None:
+    """A registry that never answers expired_token cannot keep the login polling past expires_in (#205)."""
+    _device_client(monkeypatch, pending_code=pending_code, approve_after=None, interval=5, expires_in=60)
+
+    with pytest.raises(sdk_api.SDKError, match="device code expired") as exc_info:
+        sdk_api.login(registry="https://example.com/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+    assert fake_clock
+    assert sum(fake_clock) <= 60
+
+
+@pytest.mark.parametrize(
+    ("fields", "shown"),
+    [
+        ({"verification_uri_complete": None}, "https://x/d"),
+        ({"verification_uri_complete": ""}, "https://x/d"),
+        ({"verification_uri_complete": 42}, "https://x/d"),
+        ({"verification_uri_complete": "javascript:alert(1)"}, "https://x/d"),
+        ({"verification_uri_complete": "https://x/d?user_code=U"}, "https://x/d?user_code=U"),
+        ({"verification_uri": "http://x/d"}, "http://x/d"),
+        ({"verification_uri_complete": "https://[x"}, "https://x/d"),  # urlparse raises ValueError
+    ],
+)
+@pytest.mark.usefixtures("fake_clock")
+def test_login_shows_a_usable_verification_uri(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any], shown: str
+) -> None:
+    """A null or non-http(s) verification_uri_complete falls back to verification_uri, not "None" (#205)."""
+    _device_client(monkeypatch, **fields)
+    codes: list[tuple[str, str]] = []
+    sdk_api.login(registry="https://example.com/api/v1", on_user_code=lambda uri, code: codes.append((uri, code)))
+    assert codes == [(shown, "U")]
+
+
+@pytest.mark.parametrize(
+    "uri", ["file:///etc/passwd", "javascript:alert(1)", "example.com/device", "https://", "https://[x"]
+)
+def test_login_refuses_a_verification_uri_that_is_not_http(monkeypatch: pytest.MonkeyPatch, uri: str) -> None:
+    _device_client(monkeypatch, verification_uri=uri)
+    codes: list[tuple[str, str]] = []
+
+    with pytest.raises(sdk_api.SDKError, match="verification URI") as exc_info:
+        sdk_api.login(registry="https://example.com/api/v1", on_user_code=lambda u, c: codes.append((u, c)))
+    assert exc_info.value.code == ExitKind.INVALID
+    assert codes == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "soon",
+        "",
+        [],
+        0,
+        -3,
+        float("nan"),
+        float("inf"),
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(1e10, id="longer-than-the-code"),
+        True,
+    ],
+)
+def test_login_ignores_an_unusable_interval(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], value: Any
+) -> None:
+    """A non-numeric, non-positive, non-finite or too long interval means the default, not a crash (#205)."""
+    _device_client(monkeypatch, interval=value)
+    sdk_api.login(registry="https://example.com/api/v1")
+    assert fake_clock == [5.0, 5.0]
+
+
+@pytest.mark.parametrize(("interval", "poll_interval"), [(0.01, 5.0), (None, 0.0), (None, -1.0)])
+def test_login_polls_at_most_once_a_second(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], interval: float | None, poll_interval: float
+) -> None:
+    fields = {} if interval is None else {"interval": interval}
+    _device_client(monkeypatch, **fields)
+    sdk_api.login(registry="https://example.com/api/v1", poll_interval=poll_interval)
+    assert fake_clock == [1.0, 1.0]
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        "soon",
+        0,
+        -3,
+        float("nan"),
+        float("inf"),
+        pytest.param(10**400, id="huge-int"),
+        pytest.param(1e12, id="longer-than-a-day"),
+    ],
+)
+def test_login_ignores_an_unusable_expires_in(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float], value: Any
+) -> None:
+    """An unusable expires_in is treated as missing (1800 s), not a TypeError or an endless poll (#205)."""
+    _device_client(monkeypatch, approve_after=None, interval=5, expires_in=value)
+
+    with pytest.raises(sdk_api.SDKError, match="device code expired"):
+        sdk_api.login(registry="https://example.com/api/v1")
+    assert 1790 <= sum(fake_clock) <= 1800
+
+
+def test_login_keeps_polling_for_an_expires_in_of_a_day(
+    monkeypatch: pytest.MonkeyPatch, fake_clock: list[float]
+) -> None:
+    """The ceiling on expires_in does not cut a long but plausible device-code lifetime short (#205)."""
+    _device_client(monkeypatch, approve_after=None, interval=600, expires_in=86400)
+
+    with pytest.raises(sdk_api.SDKError, match="device code expired"):
+        sdk_api.login(registry="https://example.com/api/v1")
+    assert sum(fake_clock) == 86400
+
+
 def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyPatch) -> None:
     """Real client over HTTP: raw OAuth pending, enveloped pending, then an OAuth token body."""
     import httpx2
@@ -668,8 +842,8 @@ def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyP
         return httpx2.Response(status, json=body)
 
     class _MockTransportClient(RegistryClient):
-        def __init__(self, base_url: str, token: str | None = None) -> None:
-            super().__init__(base_url=base_url, token=token)
+        def __init__(self, base_url: str, token: str | None = None, **kwargs: Any) -> None:
+            super().__init__(base_url=base_url, token=token, **kwargs)
             self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(handler))
 
     monkeypatch.setattr(_sdk_auth_mod, "RegistryClient", _MockTransportClient)
@@ -688,6 +862,7 @@ def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyP
     assert (cred.expires_at - before).total_seconds() >= 86400
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_keyring_storage_label(monkeypatch: pytest.MonkeyPatch) -> None:
     """キーリングに保存した場合、storage labelに 'keychain' が含まれる。"""
     _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
@@ -697,6 +872,7 @@ def test_login_keyring_storage_label(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "keychain" in result.storage.lower()
 
 
+@pytest.mark.usefixtures("fake_clock")
 def test_login_storage_label_follows_actual_store(monkeypatch: pytest.MonkeyPatch) -> None:
     """keyring が import できても、ファイルに保存したならファイルと表示する。"""
     import sys
@@ -760,6 +936,42 @@ def test_login_404_on_a_url_with_a_path_is_not_rewritten(monkeypatch: pytest.Mon
     with pytest.raises(sdk_api.SDKError) as excinfo:
         sdk_api.login(registry="https://registry.example/api/v1", poll_interval=0)
     assert str(excinfo.value) == "[404] NOT_FOUND: Not Found"
+
+
+@pytest.mark.parametrize("registry", ["http://registry.example/api/v1", "http://10.0.0.5:8000/api/v1"])
+def test_login_refuses_a_plain_http_registry_before_any_request(monkeypatch: pytest.MonkeyPatch, registry: str) -> None:
+    """#223: every later command would refuse the saved token, so login refuses up front, like they do."""
+    from fabricgate.client.registry_client import RegistryClient
+
+    def _no_request(_self: RegistryClient) -> dict[str, Any]:
+        raise AssertionError("login must not send a request to a plain-http registry")
+
+    monkeypatch.setattr(RegistryClient, "device_authorization", _no_request)
+    monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda *_a, **_kw: pytest.fail("must not save"))
+
+    with pytest.raises(sdk_api.SDKError) as excinfo:
+        sdk_api.login(registry=registry, on_user_code=lambda *_a: pytest.fail("no user code"))
+    assert excinfo.value.code == sdk_api.ExitKind.INVALID
+    assert "plain http" in str(excinfo.value)
+
+
+@pytest.mark.usefixtures("fake_clock")
+@pytest.mark.parametrize(
+    "registry", ["http://localhost:8000/api/v1", "http://127.0.0.1:9/api/v1", "http://[::1]:8000/api/v1"]
+)
+def test_login_to_a_plain_http_loopback_registry_is_allowed(monkeypatch: pytest.MonkeyPatch, registry: str) -> None:
+    """#223: a local registry may use plain http, as for the commands that send the token."""
+    from fabricgate.client.registry_client import RegistryClient
+
+    fake = _FakeLoginRegistryClient()
+    monkeypatch.setattr(RegistryClient, "device_authorization", lambda _self: fake.device_authorization())
+    monkeypatch.setattr(RegistryClient, "token_exchange", lambda _self, **kw: fake.token_exchange(**kw))
+    saved: list[Any] = []
+    monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda cred, path=None: saved.append(cred) or "file")
+
+    result = sdk_api.login(registry=registry, poll_interval=0)
+    assert result.registry == registry
+    assert [c.token for c in saved] == ["tok-test-123"]
 
 
 # ---------------------------------------------------------------------------
@@ -1073,6 +1285,37 @@ def test_push_namespace_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path
     assert captured["design"] == "blink"
 
 
+class _NoPublishClient(_FakePushRegistryClient):
+    def create_artifact_uploads(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("an invalid override must be refused before any request")
+
+    def publish_version(self, *_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("an invalid override must be refused before any request")
+
+
+@pytest.mark.parametrize("namespace", ["", ".", "..", "Bad-NS", "a/b", "ns?x"])
+def test_push_refuses_an_invalid_namespace_override(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, namespace: str
+) -> None:
+    """An override that is not a namespace is an input error (exit 3), not a ValueError traceback (#205)."""
+    _write_push_project(tmp_path)
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match="Invalid namespace") as exc_info:
+        sdk_api.push(tmp_path, namespace=namespace, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize("board", ["", "..", "Generic-XCZU7EV", "generic/x", "generic-xczu7ev/pynq"])
+def test_push_refuses_an_invalid_board_override(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, board: str) -> None:
+    _write_push_project_custom_board(tmp_path)
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match="Invalid board override") as exc_info:
+        sdk_api.push(tmp_path, board_override=board, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
 def test_push_unauthenticated_raises(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _write_push_project(tmp_path)
     _patch_all_rc(monkeypatch, _FakePushRegistryClient)
@@ -1257,7 +1500,8 @@ class _FakeRegistryClientWithDeps:
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        # The registry's digest of the manifest it serves; pull checks it (#203).
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -1330,13 +1574,13 @@ class _FakeRegistryClientDeprecated(_FakeRegistryClientWithDeps):
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
                 "deprecated": True,
                 "deprecation_message": "Use newer version",
-                "successor": "test-ns/blink:2.0.0",
+                "successor": "2.0.0",
             }
         )
 
@@ -1378,7 +1622,7 @@ class _FakeRegistryClientDepUnresolvable:
                 "platforms": [
                     {
                         "platform": "xc7z020/pynq",
-                        "digest": "sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                        "digest": f"sha256:{hashlib.sha256(self.manifest_bytes).hexdigest()}",
                     }
                 ],
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
@@ -1521,7 +1765,7 @@ def test_pull_uses_stored_token_when_logged_in(
             super().__init__(*args, **kwargs)
 
     _patch_all_rc(monkeypatch, _CapturingClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _token_creds())
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: _token_creds())
 
     sdk_api.pull(
         "test-ns/blink:1.0.0",
@@ -1547,7 +1791,7 @@ def test_pull_without_stored_token_stays_anonymous(
             super().__init__(*args, **kwargs)
 
     _patch_all_rc(monkeypatch, _CapturingClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
 
     result = sdk_api.pull(
         "test-ns/blink:1.0.0",
@@ -1559,6 +1803,181 @@ def test_pull_without_stored_token_stays_anonymous(
 
     assert captured["token"] is None
     assert result.version == "1.0.0"
+
+
+def test_pull_does_not_send_the_token_from_the_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    """#203: pull works anonymously, and FABRICGATE_TOKEN is not tied to a registry, so pull does not send it."""
+    captured: dict[str, Any] = {}
+
+    class _CapturingClient(_FakeRegistryClientWithDeps):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            captured["token"] = kwargs.get("token")
+            super().__init__(*args, **kwargs)
+
+    _patch_all_rc(monkeypatch, _CapturingClient)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", _real_load_credentials)
+    monkeypatch.setattr(sdk_api.auth, "_try_keyring_load", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "_DEFAULT_CRED_PATH", tmp_path / "no-credentials.json")
+    monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_ci_key")
+
+    sdk_api.pull(
+        "test-ns/blink:1.0.0",
+        platform="xc7z020/pynq",
+        output=tmp_path / "out",
+        registry="https://mirror.example/api/v1",
+        no_deps=True,
+    )
+
+    assert captured["token"] is None
+
+
+def _with_manifest(attr: str, old: str, new: str) -> type:
+    """A deps fake whose manifest *attr* (root, dependency or shell) has *old* replaced by *new*."""
+
+    class _Client(_FakeRegistryClientWithDeps):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            setattr(self, attr, getattr(self, attr).replace(old.encode(), new.encode()))
+
+    return _Client
+
+
+_MISMATCHED_MANIFESTS = pytest.mark.parametrize(
+    ("attr", "old", "new", "message"),
+    [
+        (
+            "manifest_bytes",
+            "test-ns/blink:1.0.0",
+            "test-ns/blink:0.9.0",
+            "manifest test-ns/blink:1.0.0 is for test-ns/blink:0.9.0 (pynq), expected test-ns/blink:1.0.0 (pynq)",
+        ),
+        (
+            "dep_manifest_bytes",
+            "dep-ns/dep-design:0.1.0",
+            "evil-ns/dep-design:0.1.0",
+            "dependency manifest dep-ns/dep-design:0.1.0 is for evil-ns/dep-design:0.1.0",
+        ),
+        (
+            "shell_manifest_bytes",
+            "shell-ns/shell-design:2.0.0",
+            "shell-ns/shell-design:1.0.0",
+            "shell manifest shell-ns/shell-design:2.0.0 is for shell-ns/shell-design:1.0.0",
+        ),
+    ],
+    ids=["root-version", "dependency", "shell"],
+)
+
+
+@_MISMATCHED_MANIFESTS
+def test_pull_rejects_a_manifest_for_another_design_or_runtime(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, old: str, new: str, message: str
+) -> None:
+    """#203: checked without --verify-attestation too (exit 3, nothing written)."""
+    _patch_all_rc(monkeypatch, _with_manifest(attr, old, new))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path)
+
+    assert exc_info.value.code == ExitKind.INVALID
+    assert message in str(exc_info.value)
+    assert not any(p.suffix in (".bit", ".hwh") for p in tmp_path.rglob("*"))
+
+
+@_MISMATCHED_MANIFESTS
+def test_no_verify_pulls_a_manifest_for_another_design(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, attr: str, old: str, new: str, message: str
+) -> None:
+    """--no-verify skips the design_ref / runtime check like the digest check: older versions may not match."""
+    _patch_all_rc(monkeypatch, _with_manifest(attr, old, new))
+
+    result = sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, verify_digests=False)
+
+    assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
+    assert result.shell == "shell-ns/shell-design:2.0.0"
+    assert (tmp_path / "design.bit").exists()
+    assert any(new.encode() in p.read_bytes() for p in tmp_path.rglob("manifest.yaml"))
+
+
+class _OtherRuntimeClient(_FakeRegistryClientWithDeps):
+    """The registry lists xc7z020/linux-fpgamgr but serves the pynq manifest for it."""
+
+    def get_version(self, namespace, design, version):
+        detail = super().get_version(namespace, design, version)
+        [entry] = detail.platforms
+        return detail.model_copy(update={"platforms": [entry.model_copy(update={"platform": "xc7z020/linux-fpgamgr"})]})
+
+
+def test_pull_rejects_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _patch_all_rc(monkeypatch, _OtherRuntimeClient)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/linux-fpgamgr", output=tmp_path, no_deps=True)
+
+    assert exc_info.value.code == ExitKind.INVALID
+    assert "is for test-ns/blink:1.0.0 (pynq), expected test-ns/blink:1.0.0 (linux-fpgamgr)" in str(exc_info.value)
+    assert not (tmp_path / "manifest.yaml").exists()
+
+
+def test_no_verify_pulls_a_manifest_for_another_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    _patch_all_rc(monkeypatch, _OtherRuntimeClient)
+
+    result = sdk_api.pull(
+        "test-ns/blink:1.0.0", platform="xc7z020/linux-fpgamgr", output=tmp_path, no_deps=True, verify_digests=False
+    )
+
+    assert result.platform == "xc7z020/linux-fpgamgr"
+    assert b"runtime: pynq" in (tmp_path / "manifest.yaml").read_bytes()
+
+
+class _ChangedManifestClient(_FakeRegistryClientWithDeps):
+    """Serves a root manifest whose bytes differ from the ones the registry's digest is for."""
+
+    def get_platform_manifest_bytes(self, namespace, design, *args):
+        data = super().get_platform_manifest_bytes(namespace, design, *args)
+        return data + b"\n# changed after publishing\n" if design == "blink" else data
+
+
+def test_pull_rejects_a_manifest_that_does_not_match_the_registrys_digest(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _patch_all_rc(monkeypatch, _ChangedManifestClient)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.pull(
+            "test-ns/blink:1.0.0",
+            platform="xc7z020/pynq",
+            output=tmp_path / "out",
+            cache_dir=tmp_path / "cache",
+            no_deps=True,
+        )
+
+    assert exc_info.value.code == ExitKind.INVALID
+    assert "does not match the registry's digest" in str(exc_info.value)
+    assert not (tmp_path / "out" / "manifest.yaml").exists()
+    assert not (tmp_path / "cache" / "index.json").exists()
+
+
+def test_pull_records_the_digest_of_the_manifest_it_received(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """--no-verify skips the digest check, and the cache index records what was received, not the registry's claim."""
+    from fabricgate.client import cache
+
+    _patch_all_rc(monkeypatch, _ChangedManifestClient)
+
+    sdk_api.pull(
+        "test-ns/blink:1.0.0",
+        platform="xc7z020/pynq",
+        output=tmp_path / "out",
+        cache_dir=tmp_path / "cache",
+        no_deps=True,
+        verify_digests=False,
+    )
+
+    received = (tmp_path / "out" / "manifest.yaml").read_bytes()
+    [entry] = cache.load_index(tmp_path / "cache").entries
+    assert entry.digest == f"sha256:{hashlib.sha256(received).hexdigest()}"
 
 
 def test_pull_explicit_token_overrides_stored(
@@ -1761,10 +2180,10 @@ def test_pull_deprecated_version_warning(
         cache_dir=tmp_path / "cache",
     )
 
-    assert result.deprecated_warning is not None
-    assert "deprecated" in result.deprecated_warning
-    assert "test-ns/blink:2.0.0" in result.deprecated_warning
-    assert "Use newer version" in result.deprecated_warning
+    # The registry returns a bare successor version; the warning names it as a design ref.
+    assert result.deprecated_warning == (
+        "test-ns/blink:1.0.0 is deprecated. Use test-ns/blink:2.0.0 instead. Use newer version"
+    )
 
 
 class _FakeRegistryClientYanked(_FakeRegistryClientWithDeps):
@@ -2862,13 +3281,29 @@ def test_deprecate_single_version(monkeypatch: pytest.MonkeyPatch) -> None:
     results = sdk_api.deprecate(
         "alice/counter:1.0.0",
         message="Upgrade to 2.0.0",
-        successor="alice/counter:2.0.0",
+        successor="2.0.0",
         registry="http://test",
     )
     assert len(results) == 1
     assert results[0].deprecated is True
     assert results[0].deprecation_message == "Upgrade to 2.0.0"
-    assert results[0].successor == "alice/counter:2.0.0"
+    assert results[0].successor == "2.0.0"
+
+
+class _NoRequestClient:
+    def __init__(self, *_args, **_kwargs) -> None:
+        raise AssertionError("no request may be sent")
+
+
+@pytest.mark.parametrize("successor", ["alice/counter:2.0.0", "v2.0.0", "2.0", "2.0.0-rc1", ""])
+def test_deprecate_rejects_a_successor_that_is_not_a_version(monkeypatch: pytest.MonkeyPatch, successor: str) -> None:
+    """#201: DeprecateRequest.successor is a version (X.Y.Z); anything else is Invalid before any request."""
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _NoRequestClient)
+
+    with pytest.raises(sdk_api.SDKError, match="Invalid successor") as exc_info:
+        sdk_api.deprecate("alice/counter:1.0.0", message="legacy", successor=successor, registry="http://test")
+    assert exc_info.value.code == ExitKind.INVALID
 
 
 def test_undeprecate_single_version(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3558,8 +3993,67 @@ def test_list_remote_pages_through_all_results(monkeypatch: pytest.MonkeyPatch) 
     result = sdk_api.list_remote(namespace="alice", registry="http://test")
 
     assert len(result) == 101
+    assert result.total == 101  # complete
     assert result[-1].name == "alice/last"
     assert [c["page"] for c in _ListRemoteFakeClient.calls[1:]] == [1, 2]
+
+
+def test_list_remote_lists_a_design_once_when_pages_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A publish between two requests shifts a design onto the next page too; it is listed once (#205)."""
+    _ListRemoteFakeClient.calls = []
+    _ListRemoteFakeClient.pages = [
+        [_design_summary("alice/a"), _design_summary("alice/b")],
+        [_design_summary("alice/b"), _design_summary("alice/c")],
+    ]
+    _patch_all_rc(monkeypatch, _ListRemoteFakeClient)
+
+    result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
+
+    assert [d.name for d in result] == ["alice/a", "alice/b", "alice/c"]
+
+
+def test_list_remote_stops_when_the_registry_ignores_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that serves page 1 for every page number: stop at the page with no new design, no repeats (#205)."""
+
+    class _SamePage(_ListRemoteFakeClient):
+        def search_designs(self, **kwargs: Any) -> SearchResponse:
+            response = super().search_designs(**{**kwargs, "page": 1})
+            return response.model_copy(update={"total": 250})
+
+    _SamePage.calls = []
+    _SamePage.pages = [[_design_summary(f"alice/d{i}") for i in range(100)]]
+    _patch_all_rc(monkeypatch, _SamePage)
+
+    result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
+
+    assert len(result) == 100
+    assert result.total == 250  # stopped early: the CLI warns
+    assert len(_SamePage.calls) == 1 + 2  # __init__, then pages 1 and 2
+
+
+def test_list_remote_stops_at_the_page_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that keeps making up new designs is still asked a bounded number of times (#205)."""
+
+    class _Endless(_ListRemoteFakeClient):
+        def search_designs(self, **kwargs: Any) -> SearchResponse:
+            type(self).calls.append(kwargs)
+            body = {
+                "designs": [_design_summary(f"alice/p{kwargs['page']}")],
+                "total": 10**9,
+                "page": kwargs["page"],
+                "per_page": kwargs["per_page"],
+            }
+            return SearchResponse.model_validate_json(json.dumps(body))
+
+    _Endless.calls = []
+    monkeypatch.setattr(importlib.import_module("fabricgate.sdk.designs.search"), "_LIST_MAX_PAGES", 5)
+    _patch_all_rc(monkeypatch, _Endless)
+
+    result = sdk_api.list_remote(namespace="alice", token="tok", registry="http://test")
+
+    assert [d.name for d in result] == [f"alice/p{i}" for i in range(1, 6)]
+    assert result.total == 10**9  # stopped early: the CLI warns
+    assert [c["page"] for c in _Endless.calls[1:]] == [1, 2, 3, 4, 5]
 
 
 def test_list_remote_default_namespace_from_scopes_and_token(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -3906,7 +4400,14 @@ def test_push_registry_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert exc_info.value.code == ExitKind.INVALID
 
 
-def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+# A successor that is not a bare version (a registry that sends a design ref) is shown as it is.
+@pytest.mark.parametrize(
+    ("successor", "shown"),
+    [("2.0.0", "test-ns/blink:2.0.0"), ("other-ns/blink-v2:1.0.0", "other-ns/blink-v2:1.0.0")],
+)
+def test_pull_deprecated_with_successor_and_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, successor: str, shown: str
+) -> None:
 
     class _DeprecatedDetailClient(_FakeRegistryClientWithDeps):
         def get_version(self, namespace, design, version):
@@ -3915,12 +4416,12 @@ def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPa
                 update={
                     "deprecated": True,
                     "deprecation_message": "Use v2.0.0 instead.",
-                    "successor": "test-ns/blink:2.0.0",
+                    "successor": successor,
                 }
             )
 
     _patch_all_rc(monkeypatch, _DeprecatedDetailClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
 
     result = sdk_api.pull(
         "test-ns/blink:1.0.0",
@@ -3928,7 +4429,7 @@ def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPa
         platform="xc7z020/pynq",
         registry="http://test",
     )
-    assert result.deprecated_warning is not None
+    assert result.deprecated_warning == f"test-ns/blink:1.0.0 is deprecated. Use {shown} instead. Use v2.0.0 instead."
 
 
 def test_verify_invalid_artifact_path(tmp_path: Path) -> None:
@@ -4872,6 +5373,141 @@ def test_pull_digest_mismatch_does_not_overwrite_existing_file(monkeypatch: pyte
     assert not any(p.read_bytes() == b"mismatch" for p in tmp_path.rglob("*") if p.is_file())
 
 
+# ---------------------------------------------------------------------------
+# pull writes nothing until every manifest and artifact has been checked (#202)
+# ---------------------------------------------------------------------------
+
+
+class _BadDepArtifactClient(_FakeRegistryClientWithDeps):
+    """The root and its manifest are fine; a dependency artifact, fetched later, does not match."""
+
+    def download_artifact(self, namespace, design, *args):
+        if design == "dep-design":
+            return b"tampered"
+        return super().download_artifact(namespace, design, *args)
+
+
+def _pull(client, out: Path, **kwargs):
+    return _puller_mod.pull_design(client, "test-ns", "blink", "1.0.0", output=out, **kwargs)
+
+
+def test_pull_failure_leaves_no_file_behind(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    with pytest.raises(IntegrityError, match="Digest mismatch for dependency artifact"):
+        _pull(_BadDepArtifactClient(), out)
+    # Neither the root manifest and artifacts (already checked) nor the staging directory remain.
+    assert list(out.iterdir()) == []
+
+
+def test_pull_failure_keeps_the_previous_pull(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    _pull(_FakeRegistryClientWithDeps(), out)
+    before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
+    assert out / "manifest.yaml" in before and out / "deps/dep-ns/dep-design/0.1.0/dep.bit" in before
+
+    class _Changed(_BadDepArtifactClient):
+        def __init__(self) -> None:
+            super().__init__()
+            # Through manifest_bytes, so the registry's digest matches and the pull fails at the dependency.
+            self.manifest_bytes += b"\ndescription: changed\n"
+
+    with pytest.raises(IntegrityError, match="Digest mismatch for dependency artifact"):
+        _pull(_Changed(), out)
+    assert {p: p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+
+
+def test_pull_replaces_a_symlink_instead_of_writing_through_it(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    victim = tmp_path / "victim.txt"
+    victim.write_text("keep")
+    (out / "design.bit").symlink_to(victim)
+    (out / "manifest.yaml").symlink_to(victim)
+    _pull(_FakeRegistryClientWithDeps(), out, no_deps=True, no_shell=True)
+    assert victim.read_text() == "keep"
+    assert not (out / "design.bit").is_symlink() and (out / "design.bit").read_bytes() == b"bitstream-data"
+    assert not (out / "manifest.yaml").is_symlink()
+
+
+@pytest.mark.parametrize("link", ["deps", "shell/shell-ns/shell-design/2.0.0"])
+def test_pull_does_not_write_through_a_symlinked_directory(tmp_path: Path, link: str) -> None:
+    out = tmp_path / "out"
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (out / link).parent.mkdir(parents=True)
+    (out / link).symlink_to(elsewhere)
+    with pytest.raises(IntegrityError, match="outside"):
+        _pull(_FakeRegistryClientWithDeps(), out)
+    assert list(elsewhere.iterdir()) == []
+    assert not (out / "manifest.yaml").exists()
+
+
+def test_pull_reports_a_symlink_loop_in_the_output_as_an_os_error(tmp_path: Path) -> None:
+    """Resolving a loop raises RuntimeError on Python 3.11 and 3.12; on 3.13 mkdir fails with OSError instead."""
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "deps").symlink_to("deps")
+    with pytest.raises(OSError):
+        _pull(_FakeRegistryClientWithDeps(), out)
+    assert not (out / "manifest.yaml").exists()
+
+
+@pytest.mark.parametrize(
+    ("extra", "message"),
+    [
+        ("  hwh:\n    file: manifest.yaml\n", "reserved"),
+        ("  hwh:\n    file: deps\n", "reserved"),
+        ("  hwh:\n    file: design.bit\n", "more than once"),
+    ],
+)
+def test_pull_refuses_names_that_would_overwrite_each_other(tmp_path: Path, extra: str, message: str) -> None:
+    class _Client(_FakeRegistryClientWithDeps):
+        def __init__(self) -> None:
+            super().__init__()
+            text = self.manifest_bytes.decode()
+            hwh_at = text.index("  hwh:")
+            sha_line = text[hwh_at:].splitlines()[2]
+            self.manifest_bytes = (text[:hwh_at] + extra + sha_line + "\n").encode()
+
+    out = tmp_path / "out"
+    with pytest.raises(IntegrityError, match=message):
+        _pull(_Client(), out, no_deps=True, no_shell=True)
+    assert list(out.iterdir()) == []
+
+
+def test_pull_refuses_a_bundle_named_like_an_artifact(tmp_path: Path) -> None:
+    """Fetched before cosign runs, such a bundle would land on a file the manifest also names."""
+
+    class _Client(_FakeRegistryClientWithDeps):
+        def __init__(self) -> None:
+            super().__init__()
+            self.manifest_bytes += _ATTESTATION_YAML.replace("cosign.bundle", "design.hwh").encode()
+
+    out = tmp_path / "out"
+    with pytest.raises(IntegrityError, match="more than once"):
+        _pull(_Client(), out, no_deps=True, no_shell=True)
+    assert list(out.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("namespace", "design", "version"),
+    [
+        ("..", "blink", "1.0.0"),
+        ("test-ns", "../blink", "1.0.0"),
+        ("test-ns", "blink", "../../x"),
+        ("a/b", "c", "1.0.0"),
+    ],
+)
+def test_pull_design_refuses_unsafe_ref_segments(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, namespace: str, design: str, version: str
+) -> None:
+    """The default output directory is built from design and version (#202)."""
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(ValueError, match="Invalid design ref"):
+        _puller_mod.pull_design(_FakeRegistryClientWithDeps(), namespace, design, version)
+    assert list(tmp_path.iterdir()) == []
+
+
 def test_resolve_deps_digest_mismatch_writes_nothing(tmp_path: Path) -> None:
     from fabricgate.models.api.responses import DependenciesResponse
 
@@ -4981,15 +5617,17 @@ def test_verify_manifest_attestation_runs_cosign_on_the_manifest(
         expected_ref="test-ns/blink:1.0.0",
         expected_runtime="pynq",
     )
+    # Flags first, then "--" and the blob: a path starting with "-" cannot be read as a flag (#202).
     assert calls == [
         [
             "cosign",
             "verify-blob",
-            str(tmp_path / "manifest.yaml"),
             "--bundle",
-            str(tmp_path / "cosign.bundle"),
+            str((tmp_path / "cosign.bundle").resolve()),
             "--key",
             "cosign.pub",
+            "--",
+            str((tmp_path / "manifest.yaml").resolve()),
         ]
     ]
     assert (tmp_path / "cosign.bundle").read_bytes() == b"bundle-bytes"
@@ -5013,7 +5651,8 @@ def test_verify_manifest_attestation_keyless_args(tmp_path: Path, monkeypatch: p
         expected_ref="test-ns/blink:1.0.0",
         expected_runtime="pynq",
     )
-    assert calls[0][-4:] == [
+    assert calls[0][-2:] == ["--", str((tmp_path / "manifest.yaml").resolve())]
+    assert calls[0][-6:-2] == [
         "--certificate-identity",
         "https://github.com/acme/blink/.github/workflows/release.yml@refs/heads/main",
         "--certificate-oidc-issuer",
@@ -5284,8 +5923,10 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
             "no signed manifest declares: dep-ns/dep-design:0.1.0 (zcu104/pynq)",
         ),
         (
+            # The served manifest is for pynq, so its own runtime check stops it first (#203).
             {"deps": (("dep-ns/dep-design", "0.1.0", "xc7z020/linux-fpgamgr"),)},
-            "no signed manifest declares: dep-ns/dep-design:0.1.0 (xc7z020/linux-fpgamgr)",
+            "dependency manifest dep-ns/dep-design:0.1.0 is for dep-ns/dep-design:0.1.0 (pynq), "
+            "expected dep-ns/dep-design:0.1.0 (linux-fpgamgr)",
         ),
         (
             {
@@ -5321,6 +5962,21 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
             },
             "no signed manifest declares: x-ns/x:1.0.0 (xc7z020/pynq), y-ns/y:1.0.0 (xc7z020/pynq)",
         ),
+        (
+            # Diamond: the root's declaration accepts sub for the root's platform, but the dependency
+            # the root declares needs sub for another platform (#203).
+            {
+                "root_yaml": _DeclaredClient.root_yaml.replace(
+                    "version: ^0.1.0", "version: ^0.1.0\n  - name: sub-ns/sub\n    version: ^1.0.0"
+                ),
+                "deps": (("sub-ns/sub", "1.4.0"), ("dep-ns/dep-design", "0.1.0")),
+                "declares": {
+                    "dep-ns/dep-design:0.1.0": "\ndependencies:\n  - name: sub-ns/sub\n    version: ~1.4.0"
+                    "\n    platform: zcu104/pynq"
+                },
+            },
+            "needs sub-ns/sub ~1.4.0 for zcu104/pynq, but the registry returned it for xc7z020/pynq",
+        ),
     ],
     ids=[
         "other-shell",
@@ -5336,6 +5992,7 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
         "duplicate-name",
         "transitive-constraint",
         "cycle",
+        "diamond-platform",
     ],
 )
 def test_pull_attested_rejects_what_the_signed_manifests_do_not_declare(
@@ -5389,7 +6046,7 @@ def test_pull_without_attestation_still_trusts_the_registry(monkeypatch: pytest.
 
 def test_pull_verify_attestation_cosign_not_installed(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _patch_all_rc(monkeypatch, _FakeAttestedClient)
-    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: None)
     monkeypatch.setattr(_puller_mod.shutil, "which", lambda _: None)
 
     with pytest.raises(sdk_api.SDKError, match="cosign is not installed") as exc_info:
@@ -6288,6 +6945,45 @@ def test_search_stops_at_a_short_page_before_total(monkeypatch: pytest.MonkeyPat
     results = sdk_api.search("x", limit=250)
     assert len(results) == 90
     assert _ShortPages.calls == [(1, 100)]
+
+
+def test_search_lists_a_design_once_when_pages_overlap(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A design pushed onto the next page by a new publish is listed once, and the limit is still filled (#205)."""
+
+    class _Shifted(_PagedSearchClient):
+        total = 300
+        calls: ClassVar[list[tuple[int, int]]] = []
+
+        def search_designs(self, *, page: int = 1, per_page: int = 20, **kw):
+            # Every page after the first starts with the last design of the page before.
+            response = super().search_designs(page=page, per_page=per_page, **kw)
+            if page > 1:
+                previous = super().search_designs(page=page - 1, per_page=per_page, **kw)
+                type(self).calls.pop()
+                return response.model_copy(update={"designs": [previous.designs[-1], *response.designs[:-1]]})
+            return response
+
+    _patch_all_rc(monkeypatch, _Shifted)
+    results = sdk_api.search("x", limit=150)
+    names = [r.name for r in results]
+    assert len(names) == len(set(names)) == 150
+    assert _Shifted.calls == [(1, 100), (2, 100)]
+
+
+def test_search_stops_when_the_registry_ignores_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A registry that serves page 1 for every page number ends the search instead of looping (#205)."""
+
+    class _SamePage(_PagedSearchClient):
+        total = 300
+        calls: ClassVar[list[tuple[int, int]]] = []
+
+        def search_designs(self, *, page: int = 1, per_page: int = 20, **kw):
+            return super().search_designs(page=1, per_page=per_page, **kw)
+
+    _patch_all_rc(monkeypatch, _SamePage)
+    results = sdk_api.search("x", limit=250)
+    assert len(results) == 100
+    assert _SamePage.calls == [(1, 100), (1, 100)]
 
 
 _NPQ_FS = b"gowin-fs-bitstream"

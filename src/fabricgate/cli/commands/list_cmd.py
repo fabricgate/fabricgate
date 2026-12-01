@@ -8,9 +8,10 @@ from pathlib import Path
 
 import click
 
-from fabricgate.cli.exit_codes import sdk_errors
-from fabricgate.cli.formatting import sanitize
+from fabricgate.cli.exit_codes import exit_with, sdk_errors
+from fabricgate.cli.formatting import sanitize, sanitize_lines
 from fabricgate.client.cache import load_index
+from fabricgate.client.errors import FailureKind
 from fabricgate.sdk import api as sdk_api
 
 
@@ -39,7 +40,11 @@ def list_cmd(obj: dict[str, object], remote: bool, namespace: str | None) -> Non
         return
 
     cache_dir = Path(str(obj["cache_dir"]))
-    index = load_index(cache_dir)
+    try:
+        index = load_index(cache_dir)
+    except OSError as exc:
+        click.echo(sanitize_lines(f"Cannot read the cache index: {exc}"), err=True)
+        exit_with(FailureKind.INFRA)
 
     if obj["json"]:
         click.echo(json.dumps([e.model_dump(mode="json") for e in index.entries], indent=2))
@@ -56,6 +61,14 @@ def list_cmd(obj: dict[str, object], remote: bool, namespace: str | None) -> Non
 def _list_remote(obj: dict[str, object], namespace: str | None) -> None:
     with sdk_errors():
         designs = sdk_api.list_remote(namespace=namespace, registry=str(obj["registry"]))
+
+    if len(designs) < designs.total:
+        # On stderr, so the table and the --json list stay as they are.
+        click.echo(
+            f"Showing {len(designs)} of {designs.total} designs: paging stopped early "
+            "(a page with no new design, or the page limit), so the list is incomplete.",
+            err=True,
+        )
 
     if obj["json"]:
         click.echo(json.dumps([d.model_dump(mode="json") for d in designs], indent=2))

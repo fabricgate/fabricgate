@@ -48,6 +48,35 @@ def satisfies(version: str, constraint: str) -> bool:
     return found == wanted
 
 
+def family_fallback_platform(platform: str, board_db: BoardDb | None = None) -> str | None:
+    """The ``generic-{device_family}/{runtime}`` platform that may serve *platform*, if the board DB knows it.
+
+    ``None`` for a ``generic-*`` platform, a board the DB does not list, or a damaged DB.
+    """
+    if "/" not in platform:
+        return None
+    board_id, runtime = platform.split("/", 1)
+    if board_id.startswith("generic-"):
+        return None
+
+    import yaml
+
+    from fabricgate.models.board_db import BoardDb
+
+    try:
+        db = board_db if board_db is not None else BoardDb.load()
+        board = db.lookup(board_id)
+    except (OSError, ValueError, yaml.YAMLError):
+        # fallback は加算的: board-db 破損で従来エラー経路を壊さない。
+        # 捕捉するのは BoardDb.load() の破損系のみ —
+        #   OSError: YAML 読み込み失敗 / yaml.YAMLError: 不正 YAML /
+        #   ValueError: schema 不一致 (pydantic ValidationError を含む) と
+        #   boardpart 重複 (BoardDb.__init__)。
+        # プログラミングエラー (AttributeError/TypeError 等) は透過させる。
+        return None
+    return f"generic-{board.device_family}/{runtime}" if board is not None else None
+
+
 class PlatformResolution(NamedTuple):
     """Resolution result with fallback provenance (spec 2026-07-03 §4)."""
 
@@ -79,30 +108,10 @@ def resolve_platform_detailed(
         if entry.platform == platform:
             return PlatformResolution(entry, None)
 
-    # Family fallback: board_id/runtime -> generic-{device_family}/runtime
-    if "/" in platform:
-        board_id, runtime = platform.split("/", 1)
-        if not board_id.startswith("generic-"):
-            import yaml
-
-            from fabricgate.models.board_db import BoardDb
-
-            try:
-                db = board_db if board_db is not None else BoardDb.load()
-                board = db.lookup(board_id)
-            except (OSError, ValueError, yaml.YAMLError):
-                # fallback は加算的: board-db 破損で従来エラー経路を壊さない。
-                # 捕捉するのは BoardDb.load() の破損系のみ —
-                #   OSError: YAML 読み込み失敗 / yaml.YAMLError: 不正 YAML /
-                #   ValueError: schema 不一致 (pydantic ValidationError を含む) と
-                #   boardpart 重複 (BoardDb.__init__)。
-                # プログラミングエラー (AttributeError/TypeError 等) は透過させる。
-                board = None
-            if board is not None:
-                generic_platform = f"generic-{board.device_family}/{runtime}"
-                for entry in index.platforms:
-                    if entry.platform == generic_platform:
-                        return PlatformResolution(entry, platform)
+    generic_platform = family_fallback_platform(platform, board_db)
+    for entry in index.platforms:
+        if entry.platform == generic_platform:
+            return PlatformResolution(entry, platform)
 
     available = ", ".join(e.platform for e in index.platforms)
     raise ResolutionError(f"Platform '{platform}' not found. Available: {available}")

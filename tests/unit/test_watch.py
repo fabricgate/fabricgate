@@ -312,3 +312,72 @@ def test_watch_rejects_a_non_semver_since_version(monkeypatch: pytest.MonkeyPatc
     with pytest.raises(sdk_api.SDKError) as exc_info:
         sdk_api.watch(design_ref="test-ns/blink", since_version=since_version, registry="http://test")
     assert exc_info.value.code == sdk_api.ExitKind.INVALID
+
+
+# ─────────────────────────────────────────────
+# #205: ref and platform handling
+# ─────────────────────────────────────────────
+
+
+class _NoRequestClient(_WatchFakeClient):
+    def get_design(self, namespace: str, design: str) -> DesignDetailResponse:
+        raise AssertionError("an invalid argument must be refused before any request")
+
+
+@pytest.mark.parametrize("option", ["design_ref", "shell"])
+def test_watch_refuses_a_version_in_the_ref(monkeypatch: pytest.MonkeyPatch, option: str) -> None:
+    """spec §3.8b: the ref is namespace/design; ':1.0.0' was silently dropped, so watch reported the wrong thing."""
+    _patch(monkeypatch, _NoRequestClient)
+
+    with pytest.raises(sdk_api.SDKError, match="--since-version") as exc_info:
+        sdk_api.watch(**{option: "test-ns/blink:1.0.0"}, registry="http://test")
+    assert exc_info.value.code == sdk_api.ExitKind.INVALID
+
+
+def test_watch_refuses_an_empty_since_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    _patch(monkeypatch, _NoRequestClient)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.watch(design_ref="test-ns/blink", since_version="", registry="http://test")
+    assert exc_info.value.code == sdk_api.ExitKind.INVALID
+
+
+@pytest.mark.parametrize("since_version", [None, "1.0.0"])
+def test_watch_latest_is_the_latest_for_the_platform(
+    monkeypatch: pytest.MonkeyPatch, since_version: str | None
+) -> None:
+    """With --platform, 'latest' is the newest version that has the platform, not the newest overall."""
+    _WatchFakeClient._response = _make_design_detail(
+        [
+            _make_version_summary("3.0.0", platforms=["xc7z020/pynq"]),
+            _make_version_summary("1.0.0", platforms=["xczu7ev/kv260"]),
+        ]
+    )
+    _patch(monkeypatch, _WatchFakeClient)
+
+    result = sdk_api.watch(
+        design_ref="test-ns/blink", since_version=since_version, platform="xczu7ev/kv260", registry="http://test"
+    )
+
+    assert result.new_version_found is False
+    assert result.latest_version == "1.0.0"
+
+
+def test_watch_platform_falls_back_to_the_device_family(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Like pull: zcu104/pynq is served by generic-xczu7ev/pynq when there is no zcu104 build."""
+    _WatchFakeClient._response = _make_design_detail(
+        [
+            _make_version_summary("2.0.0", platforms=["generic-xczu7ev/pynq"]),
+            _make_version_summary("1.5.0", platforms=["generic-xczu7ev/linux-fpgamgr"]),
+            _make_version_summary("1.0.0", platforms=["zcu104/pynq"]),
+        ]
+    )
+    _patch(monkeypatch, _WatchFakeClient)
+
+    result = sdk_api.watch(
+        design_ref="test-ns/blink", since_version="1.0.0", platform="zcu104/pynq", registry="http://test"
+    )
+
+    assert result.new_version_found is True
+    assert result.new_versions == ["2.0.0"]
+    assert result.latest_version == "2.0.0"

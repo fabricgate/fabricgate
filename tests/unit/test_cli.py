@@ -33,6 +33,7 @@ from fabricgate.models.cli import (
     NamespaceStatsInfo,
     PullResult,
     PushResult,
+    RemoteDesigns,
     SearchResult,
     SearchResults,
     StatsSeriesItem,
@@ -701,6 +702,33 @@ def test_push_yes_refuses_what_one_board_override_cannot_promote(monkeypatch, tm
     assert message in result.output + result.stderr_bytes.decode()
 
 
+@pytest.mark.parametrize(
+    ("args", "tty", "stdin", "promoted"),
+    [([], False, None, False), ([], True, "y\n", True), (["--yes"], False, None, True)],
+    ids=["non-tty-hint", "tty-prompt", "yes"],
+)
+def test_push_promotion_messages_sanitize_device_family(monkeypatch, tmp_path, args, tty, stdin, promoted) -> None:
+    """A hand-written manifest's device_family reaches the terminal only through sanitize() (#220)."""
+    from fabricgate.cli.formatting import sanitize
+
+    captured_kwargs: dict = {}
+    info = _PlatformInfo(board_id="custom-xczu7ev", runtime="pynq", device_family=_EVIL, design_portability="axi-only")
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **kw: captured_kwargs.update(kw) or _PUSH_RESULT
+    )
+    monkeypatch.setattr("fabricgate.cli.commands.push._detect_platforms", lambda _: [info])
+    monkeypatch.setattr("fabricgate.cli.commands.push._is_tty", lambda: tty)
+
+    result = CliRunner().invoke(main, ["push", str(tmp_path), *args], input=stdin)
+
+    assert result.exit_code == 0, result.output
+    shown = result.output + result.stderr
+    assert f"generic-{sanitize(_EVIL)}/pynq" in shown
+    assert not any(control in shown for control in _CONTROLS)
+    # Only the text is sanitized; the SDK still gets the manifest's value (and refuses it).
+    assert captured_kwargs.get("board_override") == (f"generic-{_EVIL}" if promoted else None)
+
+
 # ---------------------------------------------------------------------------
 # push — direct helper tests (_is_tty, _detect_platforms)
 # ---------------------------------------------------------------------------
@@ -824,6 +852,38 @@ def test_list_text_output(monkeypatch, tmp_path: Path) -> None:
     assert "xilinx/axi-dma-demo" in result.output
 
 
+def test_list_reports_an_unreadable_cache_index_with_exit_4(tmp_path: Path) -> None:
+    """#203: an index that cannot be read (here a directory) is a local I/O failure, not a traceback."""
+    (tmp_path / "index.json").mkdir()
+    result = CliRunner().invoke(main, ["--cache-dir", str(tmp_path), "list"])
+    assert result.exit_code == 4
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "index.json" in result.output
+
+
+def test_a_token_is_not_sent_to_a_plain_http_registry(monkeypatch) -> None:
+    """#203: refused before connecting (exit 3), and the token is not echoed. ``.invalid`` never resolves."""
+    monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_not_a_real_key")
+    result = CliRunner().invoke(main, ["--registry", "http://registry.invalid/api/v1", "quota", "--namespace", "ns"])
+    assert result.exit_code == 3
+    assert "plain http" in result.output
+    assert "fgk_not_a_real_key" not in result.output
+
+
+def test_login_refuses_a_plain_http_registry(monkeypatch) -> None:
+    """#223: same message and exit code as the commands that send the token, and no request is sent."""
+    from fabricgate.client.registry_client import RegistryClient
+
+    def _no_request(_self):
+        raise AssertionError("login must not send a request to a plain-http registry")
+
+    monkeypatch.setattr(RegistryClient, "device_authorization", _no_request)
+    result = CliRunner().invoke(main, ["--registry", "http://registry.invalid/api/v1", "login"])
+    assert result.exit_code == 3
+    assert "plain http" in result.output
+    assert "enter code" not in result.output
+
+
 def test_list_json_output(monkeypatch, tmp_path: Path) -> None:
     from fabricgate.models.cli import CacheIndex
 
@@ -871,23 +931,26 @@ def test_list_appears_in_help() -> None:
     assert "list" in result.output
 
 
-def _remote_entries() -> list[DesignSummary]:
-    return [
-        DesignSummary(
-            name="fabricgate/blink",
-            latest_version="1.0.0",
-            platforms=["xczu7ev/pynq", "xczu7ev/linux-fpgamgr"],
-            tags=[],
-            updated_at=datetime(2026, 3, 17, 12, 0, tzinfo=UTC),
-        ),
-        DesignSummary(
-            name="fabricgate/uart",
-            latest_version="0.2.0",
-            platforms=["xc7z020/pynq"],
-            tags=[],
-            updated_at=datetime(2026, 3, 10, tzinfo=UTC),
-        ),
-    ]
+def _remote_entries() -> RemoteDesigns:
+    return RemoteDesigns(
+        [
+            DesignSummary(
+                name="fabricgate/blink",
+                latest_version="1.0.0",
+                platforms=["xczu7ev/pynq", "xczu7ev/linux-fpgamgr"],
+                tags=[],
+                updated_at=datetime(2026, 3, 17, 12, 0, tzinfo=UTC),
+            ),
+            DesignSummary(
+                name="fabricgate/uart",
+                latest_version="0.2.0",
+                platforms=["xc7z020/pynq"],
+                tags=[],
+                updated_at=datetime(2026, 3, 10, tzinfo=UTC),
+            ),
+        ],
+        total=2,
+    )
 
 
 def test_list_remote_text_output(monkeypatch) -> None:
@@ -906,6 +969,24 @@ def test_list_remote_text_output(monkeypatch) -> None:
     assert lines[0].split() == ["DESIGN", "VERSION", "PLATFORMS", "PUBLISHED"]
     assert lines[1].split() == ["fabricgate/blink", "1.0.0", "xczu7ev/pynq", "+1", "2026-03-17"]
     assert lines[2].split() == ["fabricgate/uart", "0.2.0", "xc7z020/pynq", "2026-03-10"]
+    assert "Showing" not in result.stderr
+
+
+@pytest.mark.parametrize("json_output", [False, True])
+def test_list_remote_says_when_paging_stopped_early(monkeypatch, json_output: bool) -> None:
+    """#205: the note goes to stderr, so the table and the --json list stay as they are."""
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.list_cmd.sdk_api.list_remote",
+        lambda **_kw: RemoteDesigns(_remote_entries(), total=250),
+    )
+    args = ["list", "--remote", "--namespace", "fabricgate"]
+    result = CliRunner().invoke(main, ["--json", *args] if json_output else args)
+    assert result.exit_code == 0, result.output
+    assert "Showing 2 of 250 designs: paging stopped early" in result.stderr
+    assert len(result.stderr.splitlines()) == 1
+    assert "Showing" not in result.stdout
+    if json_output:
+        assert [d["name"] for d in json.loads(result.stdout)] == ["fabricgate/blink", "fabricgate/uart"]
 
 
 def test_list_remote_json_output(monkeypatch) -> None:
@@ -919,7 +1000,9 @@ def test_list_remote_json_output(monkeypatch) -> None:
 
 
 def test_list_remote_empty(monkeypatch) -> None:
-    monkeypatch.setattr("fabricgate.cli.commands.list_cmd.sdk_api.list_remote", lambda **_kw: [])
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.list_cmd.sdk_api.list_remote", lambda **_kw: RemoteDesigns([], total=0)
+    )
     runner = CliRunner()
     result = runner.invoke(main, ["list", "--remote", "--namespace", "fabricgate"])
     assert result.exit_code == 0
@@ -1628,6 +1711,21 @@ def test_token_list_shows_revoked_and_expired_status(monkeypatch) -> None:
     assert " expired " in lines["old"]
 
 
+def test_token_list_reads_an_expiry_without_offset_as_utc(monkeypatch) -> None:
+    """#205: a registry timestamp without an offset must not crash the comparison with now (TypeError)."""
+    created = datetime(2026, 1, 1, tzinfo=UTC)
+    items = [
+        TokenInfo(id=1, name="old", scopes=["public:read"], created_at=created, expires_at=datetime(2026, 1, 2)),
+        TokenInfo(id=2, name="live", scopes=["public:read"], created_at=created, expires_at=datetime(2999, 1, 1)),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.token.sdk_api.token_list", lambda **_kwargs: items)
+    result = CliRunner().invoke(main, ["token", "list"])
+    assert result.exit_code == 0, result.output
+    lines = {line.split()[1]: line for line in result.output.splitlines()[1:]}
+    assert " expired " in lines["old"]
+    assert " active " in lines["live"]
+
+
 def test_token_list_json_output(monkeypatch) -> None:
     """token list — JSON出力。"""
 
@@ -2131,7 +2229,7 @@ _DEPRECATE_SINGLE = [
         version="1.0.0",
         deprecated=True,
         deprecation_message="Upgrade to 2.0.0",
-        successor="alice/counter:2.0.0",
+        successor="2.0.0",
     ),
 ]
 
@@ -2160,13 +2258,13 @@ def test_deprecate_single_version_text(monkeypatch) -> None:
             "--message",
             "Upgrade to 2.0.0",
             "--successor",
-            "alice/counter:2.0.0",
+            "2.0.0",
         ],
     )
     assert result.exit_code == 0
     assert "deprecated" in result.output
     assert "Message: Upgrade to 2.0.0" in result.output
-    assert "Successor: alice/counter:2.0.0" in result.output
+    assert "Successor: 2.0.0" in result.output
 
 
 def test_deprecate_json_output(monkeypatch) -> None:
@@ -3778,6 +3876,11 @@ def _evil_outputs() -> list[tuple[str, str, object, list[str]]]:
         checked_platform="a/pynq",
     )
     req = LicenseCheckToolReq(tool=_EVIL, min_version=_EVIL, edition=_EVIL, note=_EVIL)
+    when = datetime(2026, 1, 1, tzinfo=UTC)
+    yanked = YankResult.model_construct(name=_EVIL, version=_EVIL, yanked=True, yanked_reason=_EVIL)
+    deprecated = DeprecateResult.model_construct(
+        name=_EVIL, version=_EVIL, deprecated=True, deprecation_message=_EVIL, successor=_EVIL
+    )
     return [
         (
             "info.sdk_api.info",
@@ -3805,15 +3908,18 @@ def _evil_outputs() -> list[tuple[str, str, object, list[str]]]:
         (
             "list_cmd.sdk_api.list_remote",
             "list",
-            [
-                DesignSummary.model_construct(
-                    name=_EVIL,
-                    latest_version=_EVIL,
-                    platforms=[_EVIL, _EVIL],
-                    tags=[],
-                    updated_at=datetime(2026, 3, 17, tzinfo=UTC),
-                )
-            ],
+            RemoteDesigns(
+                [
+                    DesignSummary.model_construct(
+                        name=_EVIL,
+                        latest_version=_EVIL,
+                        platforms=[_EVIL, _EVIL],
+                        tags=[],
+                        updated_at=datetime(2026, 3, 17, tzinfo=UTC),
+                    )
+                ],
+                total=1,
+            ),
             ["list", "--remote", "--namespace", "ns"],
         ),
         (
@@ -3885,6 +3991,94 @@ def _evil_outputs() -> list[tuple[str, str, object, list[str]]]:
             ),
             ["license-check", "ns/x:1.0.0", "--tool", "vivado"],
         ),
+        (
+            "token.sdk_api.token_create",
+            "token create",
+            TokenCreateResult.model_construct(id=1, name=_EVIL, key=_EVIL, scopes=[_EVIL], expires_at=None),
+            ["token", "create", "--name", "x"],
+        ),
+        (
+            "token.sdk_api.token_list",
+            "token list",
+            [TokenInfo.model_construct(id=1, name=_EVIL, scopes=[_EVIL], created_at=when)],
+            ["token", "list"],
+        ),
+        (
+            "webhook.sdk_api.webhook_create",
+            "webhook create",
+            WebhookCreateResult.model_construct(
+                id=1, url=_EVIL, events=[_EVIL], design=_EVIL, secret=_EVIL, status=_EVIL, created_at=when
+            ),
+            ["webhook", "create", "--namespace", "ns", "--url", "https://example.com/h", "--events", "x"],
+        ),
+        (
+            "webhook.sdk_api.webhook_list",
+            "webhook list",
+            [WebhookItem.model_construct(id=1, url=_EVIL, events=[_EVIL], status=_EVIL, created_at=when)],
+            ["webhook", "list", "--namespace", "ns"],
+        ),
+        (
+            "webhook.sdk_api.webhook_deliveries",
+            "webhook deliveries",
+            [
+                WebhookDeliveryItem.model_construct(
+                    id=_EVIL, event=_EVIL, status_code=200, duration_ms=5, delivered_at=when
+                )
+            ],
+            ["webhook", "deliveries", "1", "--namespace", "ns"],
+        ),
+        (
+            "quota.sdk_api.quota",
+            "quota",
+            QuotaResponse.model_construct(
+                namespace=_EVIL,
+                storage=QuotaStorageInfo(used_bytes=1, limit_bytes=2, used_percent=50.0),
+                versions_per_design=QuotaVersionsInfo(limit=1),
+                designs=QuotaDesignsInfo(used=0, limit=1),
+                file_size_limit_bytes=1,
+            ),
+            ["quota"],
+        ),
+        (
+            "stats.sdk_api.stats",
+            "stats --namespace",
+            NamespaceStatsInfo.model_construct(
+                namespace=_EVIL,
+                total_downloads=1,
+                top_designs=[StatsTopDesign.model_construct(name=_EVIL, total_downloads=1)],
+                last_7d=1,
+                last_30d=1,
+            ),
+            ["stats", "--namespace", "ns"],
+        ),
+        (
+            "stats.sdk_api.stats",
+            "stats design",
+            DesignStatsInfo.model_construct(
+                name=_EVIL,
+                version=_EVIL,
+                total_downloads=1,
+                period=_EVIL,
+                series=[StatsSeriesItem.model_construct(date=_EVIL, downloads=1)],
+                last_7d=None,
+                last_30d=None,
+            ),
+            ["stats", "ns/x"],
+        ),
+        ("yank.sdk_api.yank", "yank one", [yanked], ["yank", "ns/x", "1.0.0", "--reason", _EVIL]),
+        ("yank.sdk_api.yank", "yank many", [yanked, yanked], ["yank", "ns/x", "--reason", _EVIL]),
+        (
+            "deprecate.sdk_api.deprecate",
+            "deprecate one",
+            [deprecated],
+            ["deprecate", "--message", _EVIL, "--successor", _EVIL, "ns/x", "1.0.0"],
+        ),
+        (
+            "deprecate.sdk_api.deprecate",
+            "deprecate many",
+            [deprecated, deprecated],
+            ["deprecate", "--message", _EVIL, "--successor", _EVIL, "ns/x"],
+        ),
     ]
 
 
@@ -3898,8 +4092,27 @@ def test_registry_text_reaches_the_terminal_without_control_characters(
     monkeypatch.setattr(f"fabricgate.cli.commands.{target}", lambda *_a, **_kw: value)
     result = CliRunner().invoke(main, args)
     printed = result.stdout + result.stderr
+    # A crash part way through would print only the fields before it; a deliberate exit code is fine.
+    assert result.exception is None or isinstance(result.exception, SystemExit), (label, result.exception)
     assert "evil?" in printed, (label, printed)
     assert not any(c in printed for c in _CONTROLS), (label, printed)
+
+
+def test_push_text_reaches_the_terminal_without_control_characters(monkeypatch, tmp_path) -> None:
+    pushed = PushResult.model_construct(
+        name=_EVIL,
+        version=_EVIL,
+        platforms=[],
+        published_at=datetime(2026, 1, 1, tzinfo=UTC),
+        quota_warning=_EVIL,
+        sha_warning=_EVIL,
+    )
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **_kw: pushed)
+    result = CliRunner().invoke(main, ["push", str(tmp_path)])
+    printed = result.stdout + result.stderr
+    assert result.exit_code == 0, printed
+    assert "Published: evil?" in result.stdout
+    assert not any(c in printed for c in _CONTROLS), printed
 
 
 def test_error_messages_reach_the_terminal_without_control_characters(monkeypatch) -> None:

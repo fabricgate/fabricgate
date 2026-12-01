@@ -7,13 +7,14 @@ import json
 import click
 
 from fabricgate.cli.exit_codes import sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.sdk import api as sdk_api
 
 
 @click.command(name="deprecate")
 @click.option("--undo", is_flag=True, help="Clear deprecated state instead of setting it.")
 @click.option("--message", default="", help="Deprecation message.")
-@click.option("--successor", default=None, help="Suggested successor design ref.")
+@click.option("--successor", default=None, help="Version (X.Y.Z) of the same design to use instead.")
 @click.argument("design_ref")
 @click.argument("versions", nargs=-1)
 @click.pass_obj
@@ -59,16 +60,16 @@ def deprecate_cmd(
     count = len(results)
     action = "Undeprecating" if undo else "Deprecating"
     if count == 1:
-        click.echo(f"\n{action} {results[0].name}:{results[0].version} ...")
+        click.echo("\n" + sanitize(f"{action} {results[0].name}:{results[0].version} ..."))
     else:
-        click.echo(f"\n{action} {count} versions of {results[0].name} ...")
+        click.echo("\n" + sanitize(f"{action} {count} versions of {results[0].name} ..."))
 
     marker = "undeprecated" if undo else "deprecated"
     for result in results:
-        click.echo(f"  ✓ {marker}  {result.name}:{result.version}")
+        click.echo(sanitize(f"  ✓ {marker}  {result.name}:{result.version}"))
 
     if not undo:
         if message:
-            click.echo(f"  Message: {message}")
+            click.echo(f"  Message: {sanitize(message)}")
         if successor:
-            click.echo(f"  Successor: {successor}")
+            click.echo(f"  Successor: {sanitize(successor)}")

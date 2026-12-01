@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from typing import TypeVar
 
 import httpx2
 import pytest
+from pydantic import BaseModel
 
 from fabricgate.client.registry_client import NetworkError, RegistryClient, RegistryError
+from fabricgate.models.api.requests import ApiKeyCreateRequest, DeprecateRequest, YankRequest
 
 _NOW = datetime.now(tz=UTC).isoformat()
+_M = TypeVar("_M", bound=BaseModel)
 
 
 def _transport(
@@ -38,14 +43,33 @@ def _transport(
 
 
 def _make_client(transport: httpx2.MockTransport, token: str | None = None) -> RegistryClient:
-    """Build a RegistryClient with a mock transport injected."""
-    client = RegistryClient(base_url="http://test/api/v1", token=token)
+    """Build a RegistryClient with a mock transport injected.
+
+    The token goes on the injected client only: RegistryClient refuses one for a plain-http host (#203).
+    """
+    client = RegistryClient(base_url="http://test/api/v1")
     client._client = httpx2.Client(
         base_url="http://test/api/v1",
         transport=transport,
         headers={"Authorization": f"Bearer {token}"} if token else {},
     )
     return client
+
+
+def _sent_body(request: httpx2.Request, model: type[_M]) -> _M:
+    """Read the JSON body *request* sent, as the contract's request *model* (unknown keys fail)."""
+    return model.model_validate_json(request.content)
+
+
+def _patch_put(monkeypatch: pytest.MonkeyPatch, put) -> None:
+    """Answer upload_artifact's storage PUT (sent with ``httpx2.stream``) with ``put(url, **kwargs)``."""
+
+    @contextmanager
+    def _stream(method: str, url: str, **kwargs: object):
+        assert method == "PUT"
+        yield put(url, **kwargs)
+
+    monkeypatch.setattr(httpx2, "stream", _stream)
 
 
 # ---------------------------------------------------------------------------
@@ -447,7 +471,7 @@ class TestArtifactUploads:
             seen["content"] = kwargs.get("content")
             return httpx2.Response(200, request=httpx2.Request("PUT", url))
 
-        monkeypatch.setattr(httpx2, "put", _fake_put)
+        _patch_put(monkeypatch, _fake_put)
         ticket = ArtifactUploadTicket(
             filename="design.bit",
             sha256="a" * 64,
@@ -467,7 +491,7 @@ class TestArtifactUploads:
         def _fail(*_args: object, **_kwargs: object) -> httpx2.Response:
             raise AssertionError("must not PUT when the object is already stored")
 
-        monkeypatch.setattr(httpx2, "put", _fail)
+        _patch_put(monkeypatch, _fail)
         ticket = ArtifactUploadTicket(filename="design.bit", sha256="a" * 64)
 
         _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
@@ -483,7 +507,7 @@ class TestArtifactUploads:
                 request=httpx2.Request("PUT", url),
             )
 
-        monkeypatch.setattr(httpx2, "put", _bad_digest)
+        _patch_put(monkeypatch, _bad_digest)
         ticket = ArtifactUploadTicket(
             filename="design.bit",
             sha256="a" * 64,
@@ -523,11 +547,18 @@ class TestYankVersion:
             "yanked": True,
             "yanked_reason": "broken",
         }
-        client = _make_client(_transport(200, body))
+        sent: list[YankRequest] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(_sent_body(request, YankRequest))
+            return httpx2.Response(200, json=body, request=request)
+
+        client = _make_client(httpx2.MockTransport(handler))
 
         result = client.yank_version("demo", "blink", "1.0.0", reason="broken")
 
         assert result.yanked is True
+        assert sent == [YankRequest(reason="broken")]
 
 
 class TestDeprecateVersion:
@@ -537,12 +568,14 @@ class TestDeprecateVersion:
             "version": "1.0.0",
             "deprecated": True,
             "deprecation_message": "Upgrade to 2.0.0",
-            "successor": "demo/blink:2.0.0",
+            "successor": "2.0.0",
         }
+        sent: list[DeprecateRequest] = []
 
         def handler(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "POST"
             assert request.url.path == "/api/v1/namespaces/demo/designs/blink/versions/1.0.0/deprecate"
+            sent.append(_sent_body(request, DeprecateRequest))
             return httpx2.Response(200, json=body, request=request)
 
         transport = httpx2.MockTransport(handler)
@@ -553,11 +586,33 @@ class TestDeprecateVersion:
             "blink",
             "1.0.0",
             message="Upgrade to 2.0.0",
-            successor="demo/blink:2.0.0",
+            successor="2.0.0",
         )
 
         assert result.deprecated is True
         assert result.deprecation_message == "Upgrade to 2.0.0"
+        # #201: the message goes in `deprecation_message`, as DeprecateRequest names it.
+        assert sent == [DeprecateRequest(deprecation_message="Upgrade to 2.0.0", successor="2.0.0")]
+
+    def test_omits_successor_when_not_given(self) -> None:
+        body = {
+            "name": "demo/blink",
+            "version": "1.0.0",
+            "deprecated": True,
+            "deprecation_message": "legacy",
+            "successor": None,
+        }
+        sent: list[DeprecateRequest] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(_sent_body(request, DeprecateRequest))
+            return httpx2.Response(200, json=body, request=request)
+
+        client = _make_client(httpx2.MockTransport(handler))
+
+        client.deprecate_version("demo", "blink", "1.0.0", message="legacy")
+
+        assert [b.model_dump(exclude_unset=True) for b in sent] == [{"deprecation_message": "legacy"}]
 
 
 class TestUndeprecateVersion:
@@ -832,11 +887,10 @@ class TestCreateApiKey:
         def handler(request: httpx2.Request) -> httpx2.Response:
             assert request.method == "POST"
             assert request.url.path == "/api/v1/users/me/api-keys"
-            import json as _json
-
-            req_body = _json.loads(request.content)
-            assert req_body["name"] == "ci-key"
-            assert req_body["scopes"] == ["public:read"]
+            sent = _sent_body(request, ApiKeyCreateRequest)
+            assert sent.name == "ci-key"
+            assert sent.scopes == ["public:read"]
+            assert sent.expires_at == datetime.fromisoformat(_NOW)
             return httpx2.Response(200, json=body, request=request)
 
         transport = httpx2.MockTransport(handler)
@@ -1249,6 +1303,33 @@ class TestPublishVersionArtifactUrl:
         assert b"Content-Type: text/markdown" in readme_part
         assert b"# Blink\n" in readme_part
 
+    @pytest.mark.parametrize(
+        ("field", "content_type"),
+        [
+            ("index", b"application/x-yaml"),
+            ("platform:xc7z020/pynq:manifest", b"application/x-yaml"),
+            # Named "manifest", but not a manifest: the registry refuses them as YAML (415).
+            ("platform:xc7z020/pynq:artifact:manifest", b"application/octet-stream"),
+            ("platform:xc7z020/pynq:attestation:manifest", b"application/octet-stream"),
+        ],
+    )
+    def test_part_content_type_follows_the_part_kind(self, field: str, content_type: bytes) -> None:
+        seen: dict[str, bytes] = {}
+
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            seen["body"] = request.read()
+            return httpx2.Response(
+                200,
+                json={"name": "demo/blink", "version": "1.0.0", "platforms": ["xc7z020/pynq"], "published_at": _NOW},
+                request=request,
+            )
+
+        client = _make_client(httpx2.MockTransport(_handler))
+        client.publish_version("demo", "blink", "1.0.0", {field: b"data"})
+
+        part = next(p for p in seen["body"].split(b"\r\n--") if f'name="{field}"'.encode() in p)
+        assert b"Content-Type: " + content_type in part
+
 
 # ---------------------------------------------------------------------------
 # URL path segments
@@ -1397,3 +1478,398 @@ def test_non_json_and_json_responses_are_told_apart(status: int, body: bytes, co
     assert type(exc_info.value).__name__ == expected
     expected_kind = FailureKind.INVALID if expected == "IncompatibleResponseError" else FailureKind.INFRA
     assert exc_info.value.kind == expected_kind
+
+
+# ---------------------------------------------------------------------------
+# Plain-http tokens, redirects and size limits on artifact transfers (#203)
+# ---------------------------------------------------------------------------
+
+
+def _https_client(handler, token: str | None = "tok") -> RegistryClient:
+    """A client for an https registry, with *handler* answering every request (registry and storage)."""
+    client = RegistryClient(base_url="https://registry.test/api/v1")
+    client._client = httpx2.Client(
+        base_url="https://registry.test/api/v1",
+        transport=httpx2.MockTransport(handler),
+        headers={"Authorization": f"Bearer {token}"} if token else {},
+    )
+    return client
+
+
+def _download(client: RegistryClient) -> bytes:
+    return client.download_artifact("ns", "d", "1.0.0", "xc7z020", "pynq", "a.bit")
+
+
+@pytest.mark.parametrize("base_url", ["http://registry.example/api/v1", "http://10.0.0.5:8000/api/v1"])
+def test_a_token_is_not_sent_over_plain_http_to_another_host(base_url: str) -> None:
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    with pytest.raises(InvalidRegistryURLError) as exc_info:
+        RegistryClient(base_url=base_url, token="secret-token")
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert "secret-token" not in str(exc_info.value)
+    assert "https" in str(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("base_url", "token"),
+    [
+        ("https://registry.example/api/v1", "t"),
+        ("http://registry.example/api/v1", None),
+        ("http://localhost:8000/api/v1", "t"),
+        ("http://127.0.0.1:9/api/v1", "t"),
+        ("http://[::1]:8000/api/v1", "t"),
+    ],
+)
+def test_https_loopback_and_anonymous_plain_http_are_allowed(base_url: str, token: str | None) -> None:
+    RegistryClient(base_url=base_url, token=token).close()
+
+
+@pytest.mark.parametrize(
+    "base_url",
+    [
+        "ws://registry.example/api/v1",
+        "ws://localhost:8000/api/v1",
+        "wss://registry.example/api/v1",
+        "ftp://registry.example/api/v1",
+        "registry.example/api/v1",
+    ],
+)
+@pytest.mark.parametrize("token", ["secret-token", None])
+def test_a_registry_url_that_is_not_http_or_https_is_refused(base_url: str, token: str | None) -> None:
+    """ws is plain http and wss is not checked as https, so neither may carry a token or downloads."""
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    with pytest.raises(InvalidRegistryURLError) as exc_info:
+        RegistryClient(base_url=base_url, token=token)
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert "secret-token" not in str(exc_info.value)
+
+
+@pytest.mark.parametrize("status", [413, 415])
+def test_payload_too_large_and_unsupported_media_type_are_invalid(status: int) -> None:
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+
+    error = RegistryError(status, ErrorResponse(error=ErrorDetail(code="X", message="m")))
+    assert error.kind == FailureKind.INVALID
+
+
+def test_download_follows_an_https_redirect_without_the_token() -> None:
+    seen: list[tuple[str, str | None]] = []
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append((str(request.url), request.headers.get("Authorization")))
+        if request.url.host == "registry.test":
+            return httpx2.Response(307, headers={"Location": "https://storage.test/obj?sig=1"}, request=request)
+        return httpx2.Response(200, content=b"bits", request=request)
+
+    assert _download(_https_client(_handler)) == b"bits"
+    assert seen[0][1] == "Bearer tok"
+    assert seen[1] == ("https://storage.test/obj?sig=1", None)
+
+
+def test_download_refuses_a_redirect_from_https_to_http() -> None:
+    seen: list[str] = []
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return httpx2.Response(307, headers={"Location": "http://storage.test/obj"}, request=request)
+
+    with pytest.raises(NetworkError, match=r"plain http \(storage.test\)"):
+        _download(_https_client(_handler))
+    assert len(seen) == 1  # the plain-http URL is never requested
+
+
+def test_download_a_redirect_without_location_is_an_error_not_an_empty_artifact() -> None:
+    client = _make_client(httpx2.MockTransport(lambda r: httpx2.Response(302, request=r)))
+    with pytest.raises(NetworkError, match="Unexpected redirect"):
+        _download(client)
+
+
+_SIGNED = "?X-Amz-Credential=AKIAEXAMPLE&X-Amz-Signature=deadbeefSECRET"
+
+
+def test_download_stops_following_endless_redirects() -> None:
+    seen: list[str] = []
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        seen.append(str(request.url))
+        return httpx2.Response(307, headers={"Location": f"https://storage.test/obj{_SIGNED}"}, request=request)
+
+    client = _https_client(_handler)
+    with pytest.raises(NetworkError, match="Unexpected redirect") as exc_info:
+        _download(client)
+    assert len(seen) == client._client.max_redirects + 1
+    assert "SECRET" not in str(exc_info.value)  # a presigned URL is never quoted
+
+
+def test_download_does_not_quote_an_unusable_location() -> None:
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(302, headers={"Location": f"https://storage.test:abc/obj{_SIGNED}"}, request=request)
+
+    with pytest.raises(NetworkError, match="Unexpected redirect") as exc_info:
+        _download(_https_client(_handler))
+    assert "SECRET" not in str(exc_info.value)
+
+
+def test_download_refuses_a_content_length_over_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fabricgate.client import registry_client
+    from fabricgate.client.errors import FailureKind
+
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 4)
+    read: list[bytes] = []
+
+    def _body():
+        read.append(b"12345")
+        yield b"12345"
+
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(200, content=_body(), headers={"Content-Length": "5"}, request=r)
+        )
+    )
+    with pytest.raises(RegistryError, match="larger than") as exc_info:
+        _download(client)
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert read == []  # refused before the body is read
+
+
+def test_download_stops_reading_past_the_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fabricgate.client import registry_client
+    from fabricgate.client.errors import FailureKind
+
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 4)
+    sent: list[bytes] = []
+
+    def _body():
+        for chunk in (b"123", b"45", b"6"):
+            sent.append(chunk)
+            yield chunk
+
+    client = _make_client(httpx2.MockTransport(lambda r: httpx2.Response(200, content=_body(), request=r)))
+    with pytest.raises(RegistryError, match="larger than") as exc_info:
+        _download(client)
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert sent == [b"123", b"45"]
+
+
+def test_download_reads_only_a_bounded_prefix_of_an_error_body() -> None:
+    """An error from the storage cannot make the client read an endless body past the artifact limit."""
+    sent: list[int] = []
+
+    def _body():
+        for i in range(1000):
+            sent.append(i)
+            yield b"x" * 1024
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(307, headers={"Location": "https://storage.test/obj"}, request=request)
+        return httpx2.Response(500, content=_body(), request=request)
+
+    with pytest.raises(RegistryError) as exc_info:
+        _download(_https_client(_handler))
+    assert exc_info.value.status_code == 500
+    assert len(sent) < 100
+
+
+def test_download_error_envelope_is_still_parsed_from_a_compressed_body() -> None:
+    import gzip
+
+    envelope = b'{"error": {"code": "RATE_LIMITED", "message": "slow down"}}'
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
+            429,
+            content=gzip.compress(envelope),
+            headers={"Content-Encoding": "gzip", "Content-Type": "application/json", "Retry-After": "7"},
+            request=request,
+        )
+
+    with pytest.raises(RegistryError) as exc_info:
+        _download(_https_client(_handler))
+    assert exc_info.value.error.error.code == "RATE_LIMITED"
+    assert exc_info.value.retry_after == "7"
+
+
+def test_download_at_the_limit_is_accepted(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 4)
+    client = _make_client(httpx2.MockTransport(lambda r: httpx2.Response(200, content=iter([b"12", b"34"]), request=r)))
+    assert _download(client) == b"1234"
+
+
+def _upload_ticket(url: str):
+    from fabricgate.models.api.responses import ArtifactUploadTicket
+
+    return ArtifactUploadTicket(filename="design.bit", sha256="a" * 64, url=url, headers={})
+
+
+def test_upload_refuses_a_plain_http_url_from_an_https_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _fail(*_args: object, **_kwargs: object) -> httpx2.Response:
+        raise AssertionError("must not PUT over plain http")
+
+    _patch_put(monkeypatch, _fail)
+    client = _https_client(lambda r: httpx2.Response(200, request=r))
+    with pytest.raises(NetworkError, match="https"):
+        client.upload_artifact(_upload_ticket("http://storage.example.com/put"), b"data")
+
+
+def test_upload_to_a_plain_http_registry_may_use_a_plain_http_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A local registry (http) hands out http URLs for its local storage."""
+    _patch_put(monkeypatch, lambda url, **_kw: httpx2.Response(200, request=httpx2.Request("PUT", url)))
+    _make_client(_transport(200, {})).upload_artifact(_upload_ticket("http://127.0.0.1:9000/put"), b"data")
+
+
+@pytest.mark.parametrize("status", [204, 301, 302, 307])
+def test_upload_succeeds_only_on_2xx(monkeypatch: pytest.MonkeyPatch, status: int) -> None:
+    def _put(url: str, **_kwargs: object) -> httpx2.Response:
+        return httpx2.Response(
+            status, headers={"Location": "https://login.example"}, request=httpx2.Request("PUT", url)
+        )
+
+    _patch_put(monkeypatch, _put)
+    client = _make_client(_transport(200, {}))
+    ticket = _upload_ticket("https://storage.example.com/put")
+    if status == 204:
+        client.upload_artifact(ticket, b"data")
+        return
+    with pytest.raises(NetworkError, match=f"failed with {status}"):
+        client.upload_artifact(ticket, b"data")
+
+
+# ---- Response size limits: every body the client reads is read with a bound ----
+
+_KIB = b" " * 1024
+
+
+def _counted(sent: list[int], count: int = 1000):
+    """A body of *count* KiB chunks that records each chunk the client pulls."""
+    for i in range(count):
+        sent.append(i)
+        yield _KIB
+
+
+_READS = {
+    "version detail (Design Index)": lambda c: c.get_version("ns", "d", "1.0.0"),
+    "search": lambda c: c.search_designs(q="x"),
+    "platform manifest": lambda c: c.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq"),
+    "device authorization": lambda c: c.device_authorization(),
+    "token": lambda c: c.token_exchange(grant_type="refresh_token", refresh_token="r"),
+    "upload tickets": lambda c: c.create_artifact_uploads(
+        "ns", "d", [{"filename": "a.bit", "sha256": "a" * 64, "size": 1}]
+    ),
+    "publish": lambda c: c.publish_version("ns", "d", "1.0.0", {"index": b"schema: x"}),
+}
+
+
+@pytest.mark.parametrize("call", _READS.values(), ids=_READS.keys())
+def test_a_response_over_the_limit_is_refused_while_it_is_read(monkeypatch: pytest.MonkeyPatch, call) -> None:
+    from fabricgate.client import registry_client
+    from fabricgate.client.errors import FailureKind
+
+    monkeypatch.setattr(registry_client, "MAX_RESPONSE_BYTES", 4 * 1024)
+    sent: list[int] = []
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(
+                200, content=_counted(sent), headers={"Content-Type": "application/json"}, request=r
+            )
+        )
+    )
+    with pytest.raises(NetworkError, match="larger than 4096 bytes") as exc_info:
+        call(client)
+    assert exc_info.value.kind == FailureKind.INFRA
+    assert len(sent) < 10  # stopped right after the limit, not at the end of the 1000 chunks
+
+
+def test_a_response_at_the_limit_is_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "MAX_RESPONSE_BYTES", 10)
+    client = _make_client(_transport(200, b"schema: x\n", "application/x-yaml"))
+    assert client.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq") == b"schema: x\n"
+
+
+def test_a_compressed_response_is_measured_after_decoding(monkeypatch: pytest.MonkeyPatch) -> None:
+    import gzip
+
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "MAX_RESPONSE_BYTES", 4 * 1024)
+    body = gzip.compress(b" " * (1024 * 1024))
+    assert len(body) < 4 * 1024
+    client = _make_client(
+        httpx2.MockTransport(
+            lambda r: httpx2.Response(200, content=body, headers={"Content-Encoding": "gzip"}, request=r)
+        )
+    )
+    with pytest.raises(NetworkError, match="larger than"):
+        client.get_platform_manifest_bytes("ns", "d", "1.0.0", "xc7z020", "pynq")
+
+
+@pytest.mark.parametrize("status", [401, 404, 500])
+def test_an_endless_error_body_keeps_its_status(status: int) -> None:
+    """Only a bounded prefix of an error is read; the status still decides the failure kind."""
+    sent: list[int] = []
+    client = _make_client(httpx2.MockTransport(lambda r: httpx2.Response(status, content=_counted(sent), request=r)))
+    with pytest.raises(RegistryError) as exc_info:
+        client.get_version("ns", "d", "1.0.0")
+    assert exc_info.value.status_code == status
+    assert exc_info.value.error.error.code == f"HTTP_{status}"
+    assert len(sent) < 100  # 64 KiB of the 1000 KiB
+
+
+@pytest.mark.parametrize("call", [lambda c: c.get_version("ns", "d", "1.0.0"), _download], ids=["api", "download"])
+def test_an_error_body_over_the_limit_is_not_read_as_an_envelope(call) -> None:
+    """A complete envelope at the start of a longer body does not count: the status alone is reported."""
+    from fabricgate.client.errors import FailureKind
+
+    def _body():
+        yield b'{"error": {"code": "SHELL_NOT_FOUND", "message": "no shell"}}'
+        yield from _counted([], 100)  # the 64 KiB prefix is still valid JSON
+        yield b"x"
+
+    client = _https_client(lambda r: httpx2.Response(409, content=_body(), request=r))
+    with pytest.raises(RegistryError) as exc_info:
+        call(client)
+    assert exc_info.value.error.error.code == "HTTP_409"
+    assert exc_info.value.kind == FailureKind.INVALID
+
+
+def test_upload_reads_only_a_bounded_prefix_of_a_storage_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[int] = []
+
+    def _put(url: str, **_kwargs: object) -> httpx2.Response:
+        return httpx2.Response(400, content=_counted(sent), request=httpx2.Request("PUT", url))
+
+    _patch_put(monkeypatch, _put)
+    client = _make_client(_transport(200, {}))
+    with pytest.raises(NetworkError, match="failed with 400"):
+        client.upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
+    assert len(sent) < 100
+
+
+def test_upload_does_not_read_a_successful_storage_response(monkeypatch: pytest.MonkeyPatch) -> None:
+    sent: list[int] = []
+    _patch_put(
+        monkeypatch, lambda url, **_kw: httpx2.Response(200, content=_counted(sent), request=httpx2.Request("PUT", url))
+    )
+    _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
+    assert sent == []
+
+
+def test_upload_a_storage_error_cut_off_while_read_is_a_network_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _body():
+        yield b"<Error>"
+        raise httpx2.ReadError("connection reset")
+
+    _patch_put(
+        monkeypatch, lambda url, **_kw: httpx2.Response(400, content=_body(), request=httpx2.Request("PUT", url))
+    )
+    with pytest.raises(NetworkError, match="connection reset"):
+        _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")

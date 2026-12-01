@@ -11,6 +11,7 @@ import click
 import yaml
 
 from fabricgate.cli.exit_codes import exit_with, sdk_errors
+from fabricgate.cli.formatting import sanitize
 from fabricgate.client.errors import FailureKind
 from fabricgate.sdk import api as sdk_api
 
@@ -83,15 +84,18 @@ def _handle_promotion_prompt(
         return target  # --yes → auto-promote
 
     if not _is_tty():
+        # device_family comes from a manifest that may be hand-written, so the text is sanitized.
         click.echo(
-            f"Info: design is axi-only on {board_id}; "
-            f"consider promoting to {target}/{runtime} (run with --yes to auto-promote)",
+            sanitize(
+                f"Info: design is axi-only on {board_id}; "
+                f"consider promoting to {target}/{runtime} (run with --yes to auto-promote)"
+            ),
             err=True,  # stdout carries the --json result
         )
         return None
 
     # Interactive TTY: ask with default N
-    if click.confirm(f"Register as {target}/{runtime} instead?", default=False):
+    if click.confirm(sanitize(f"Register as {target}/{runtime} instead?"), default=False):
         return target
     return None
 
@@ -203,10 +207,10 @@ def push_cmd(
         return
 
     if promoted_platform:
-        click.echo(f"Pushed as {promoted_platform}")
+        click.echo(sanitize(f"Pushed as {promoted_platform}"))
     else:
-        click.echo(f"Published: {result.name}:{result.version} ({len(result.platforms)} platforms)")
+        click.echo(sanitize(f"Published: {result.name}:{result.version} ({len(result.platforms)} platforms)"))
     if result.quota_warning:
-        click.echo(f"  ⚠ {result.quota_warning}", err=True)
+        click.echo(f"  ⚠ {sanitize(result.quota_warning)}", err=True)
     if result.sha_warning:
-        click.echo(f"  ⚠ Warning: {result.sha_warning}", err=True)
+        click.echo(f"  ⚠ Warning: {sanitize(result.sha_warning)}", err=True)

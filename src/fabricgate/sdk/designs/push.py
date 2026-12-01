@@ -7,17 +7,23 @@ from collections.abc import Mapping
 from pathlib import Path
 
 import yaml
+from pydantic import TypeAdapter, ValidationError
 
 from fabricgate.client.publisher import PublishError, collect_artifacts, load_design_index, promote_platforms
 from fabricgate.client.registry_client import RegistryClient, RegistryError
 from fabricgate.models.cli import PushResult
+from fabricgate.models.common import PlatformId
 from fabricgate.sdk._helpers import (
     ExitKind,
     SDKError,
     _quota_warning_message,
     _registry_errors,
     _require_token,
+    _validate_namespace_name,
 )
+
+# A board ID is a platform ID's part before the "/".
+_PLATFORM_ID_ADAPTER: TypeAdapter[str] = TypeAdapter(PlatformId)
 
 
 def _upload_artifacts_directly(
@@ -118,6 +124,13 @@ def push(
     ns = namespace if namespace is not None else name_parts[0]
     design = name_parts[1]
     version = str(index.version)
+    # The overrides end up in request paths and platform IDs: refuse what the registry could not take.
+    _validate_namespace_name(ns)
+    if board_override is not None:
+        try:
+            _PLATFORM_ID_ADAPTER.validate_python(f"{board_override}/runtime")
+        except ValidationError as exc:
+            raise SDKError(f"Invalid board override: {board_override!r}", code=ExitKind.INVALID) from exc
 
     try:
         sha_warnings: list[str] = []

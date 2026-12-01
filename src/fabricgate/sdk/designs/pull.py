@@ -89,11 +89,12 @@ def pull(
     # failures are swallowed — OSError covers file I/O, ValueError covers
     # JSON decode / pydantic validation of a corrupt store (keyring errors
     # are already handled inside ``load_credentials``); programmer errors
-    # still surface.
+    # still surface. FABRICGATE_TOKEN is not used: it is not tied to a
+    # registry, and pull does not need it, so it would go to any --registry.
     effective_token = token
     if effective_token is None:
         try:
-            creds = auth.load_credentials(registry)
+            creds = auth.load_credentials(registry, include_env=False)
         except (OSError, ValueError):
             creds = None
         if creds is not None:
