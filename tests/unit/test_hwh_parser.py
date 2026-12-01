@@ -558,27 +558,28 @@ class TestBuildCmd:
         assert (tmp_path / "my-design" / "fabricgate-index.yaml").exists()
         assert (tmp_path / "my-design" / "zcu104" / "pynq" / "manifest.yaml").exists()
 
-    def test_exit_3_for_a_board_db_family_push_refuses(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """#243: a custom.yaml family not in board ID form would make a manifest push refuses, so none is written."""
+    def test_exit_4_for_a_custom_yaml_family_not_in_board_id_form(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#257: the Board DB refuses such a custom.yaml when it is loaded (#243 made build exit 3 on the manifest)."""
         src = tmp_path / "vivado"
         src.mkdir()
         self._make_hwh_file(src)
-        db_file = self._make_board_db_yaml(tmp_path)
-        db_file.write_text(db_file.read_text().replace("device_family: xczu7ev", "device_family: XCZU7EV"))
+        custom = tmp_path / "custom.yaml"
+        custom.write_text(self._make_board_db_yaml(tmp_path).read_text().replace("xczu7ev", "XCZU7EV"))
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "official.yaml")
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
         monkeypatch.chdir(tmp_path)
-        real_db = BoardDb.load(official_path=db_file)
-        monkeypatch.setattr(
-            "fabricgate.cli.commands.build.BoardDb",
-            type("FakeBoardDb", (object,), {"load": staticmethod(lambda **_kw: real_db)}),
-        )
 
         result = CliRunner().invoke(
             build_cmd,
             [str(src), "--namespace", "myns", "--version", "1.0.0"],
             input="myns/my-design\n1.0.0\npynq\nLED blink\n\n",
         )
-        assert result.exit_code == 3, result.output
-        assert "device_family" in result.output
+        assert result.exit_code == 4, result.output
+        assert "Board DB load failed" in result.output
+        assert "boards.0.device_family" in result.output
+        assert "XCZU7EV" in result.output
         assert not (tmp_path / "my-design").exists()
 
     def test_exit_1_when_no_hwh(self, tmp_path: Path) -> None:
