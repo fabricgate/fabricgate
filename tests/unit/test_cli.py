@@ -843,6 +843,20 @@ def test_a_token_is_not_sent_to_a_plain_http_registry(monkeypatch) -> None:
     assert "fgk_not_a_real_key" not in result.output
 
 
+def test_login_refuses_a_plain_http_registry(monkeypatch) -> None:
+    """#223: same message and exit code as the commands that send the token, and no request is sent."""
+    from fabricgate.client.registry_client import RegistryClient
+
+    def _no_request(_self):
+        raise AssertionError("login must not send a request to a plain-http registry")
+
+    monkeypatch.setattr(RegistryClient, "device_authorization", _no_request)
+    result = CliRunner().invoke(main, ["--registry", "http://registry.invalid/api/v1", "login"])
+    assert result.exit_code == 3
+    assert "plain http" in result.output
+    assert "enter code" not in result.output
+
+
 def test_list_json_output(monkeypatch, tmp_path: Path) -> None:
     from fabricgate.models.cli import CacheIndex
 

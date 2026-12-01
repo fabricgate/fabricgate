@@ -718,6 +718,14 @@ If the device authorization request returns `404` and the registry URL has no pa
 alone, with or without a trailing `/`), the error also says that the URL must include the API
 prefix and shows the URL with `/api/v1` appended. The exit code stays that of a 404 (1).
 
+A plain `http://` registry URL whose host is not `localhost`, `127.0.0.0/8` or `::1` is refused
+before any request is sent (exit 3), with the same message as the commands that send a token:
+login would save a token that they all refuse to send to that registry.
+
+There is no `logout` command yet. To remove the credentials saved for a registry (from both the OS
+keychain and `credentials.json`), call the SDK with the registry URL used for the login:
+`python -c "from fabricgate.client import delete_credentials; delete_credentials('<registry URL>')"`.
+
 ---
 
 ### 3.7 `fabricgate list`
