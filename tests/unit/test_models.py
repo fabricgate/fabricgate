@@ -2305,9 +2305,9 @@ class TestBoardInterface:
             BoardInterface(type="pmod", **fields)
 
     def test_bundled_official_db_still_loads(self):
-        from fabricgate.models.board_db import _parse_bundled_official
+        from fabricgate.models.board_db import _bundled_official, _parse_db_file
 
-        assert _parse_bundled_official()
+        assert _parse_db_file(_bundled_official())
 
 
 class TestBoardEntry:
@@ -2730,30 +2730,48 @@ class TestBoardDbSchema:
         with pytest.raises(ValueError, match=f"^{re.escape(str(dup_yaml))}: (?s:.*)重複"):
             BoardDb.load(official_path=dup_yaml, custom_path=tmp_path / "nope.yaml")
 
-    def test_boardpart_unique_across_files_raises(self, tmp_path):
-        """BOARDPART_UNIQUE: same boardpart in official + custom raises ValueError."""
+    @pytest.mark.parametrize("where", ["across-files", "in-custom"])
+    def test_boardpart_unique_error_names_the_files(self, tmp_path, where: str):
+        """BOARDPART_UNIQUE: the error names the boardpart and the file of each board that has it (#263)."""
         from fabricgate.models.board_db import BoardDb
 
-        official = tmp_path / "official.yaml"
-        official.write_text(
-            "version: fabricgate-boarddb/v1\n"
-            "boards:\n"
-            "  - board_id: zcu104\n"
-            "    display_name: ZCU104\n"
-            "    boardpart: 'xilinx.com:zcu104:part0:1.1'\n"
-            "    device_family: xczu7ev\n"
+        board = (
+            "  - {{board_id: {}, display_name: X, device_family: xczu7ev, boardpart: 'xilinx.com:zcu104:part0:1.1'}}\n"
         )
+        official = tmp_path / "official.yaml"
+        official.write_text("version: fabricgate-boarddb/v1\nboards:\n" + board.format("zcu104"))
         custom = tmp_path / "custom.yaml"
         custom.write_text(
-            "version: fabricgate-boarddb/v1\n"
-            "boards:\n"
-            "  - board_id: zcu104-alt\n"
-            "    display_name: ZCU104 Alt\n"
-            "    boardpart: 'xilinx.com:zcu104:part0:1.1'\n"  # duplicate boardpart
-            "    device_family: xczu7ev\n"
+            "version: fabricgate-boarddb/v1\nboards:\n"
+            + board.format("zcu104-alt")
+            + (board.format("zcu104-alt2") if where == "in-custom" else "")
         )
-        with pytest.raises(ValueError, match="boardpart"):
-            BoardDb.load(official_path=official, custom_path=custom)
+        with pytest.raises(ValueError) as caught:
+            BoardDb.load(
+                official_path=official if where == "across-files" else tmp_path / "nope.yaml", custom_path=custom
+            )
+        first, other = ("zcu104-alt", "zcu104-alt2") if where == "in-custom" else ("zcu104", "zcu104-alt")
+        first_file = custom if where == "in-custom" else official
+        assert str(caught.value) == (
+            f"{custom}: board '{other}' の boardpart 'xilinx.com:zcu104:part0:1.1' が"
+            f" {first_file} の board '{first}' と重複しています"
+        )
+
+    def test_custom_board_overriding_an_official_one_may_keep_its_boardpart(self, tmp_path):
+        """A custom board with an official board's board_id replaces it, so their shared boardpart is no duplicate."""
+        from fabricgate.models.board_db import BoardDb
+
+        board = "  - {board_id: zcu104, display_name: X, device_family: xczu7ev, boardpart: 'x.com:zcu104:p:1'}\n"
+        official = tmp_path / "official.yaml"
+        official.write_text("version: fabricgate-boarddb/v1\nboards:\n" + board)
+        custom = tmp_path / "custom.yaml"
+        custom.write_text(
+            "version: fabricgate-boarddb/v1\nboards:\n" + board.replace("display_name: X", "display_name: Mine")
+        )
+        db = BoardDb.load(official_path=official, custom_path=custom)
+        entry = db.lookup_by_boardpart("x.com:zcu104:p:1")
+        assert entry is not None
+        assert entry.display_name == "Mine"
 
     def test_bundled_fallback_used_when_no_user_file(self, tmp_path, monkeypatch):
         """BoardDb.load() uses bundled official.yaml when user file absent."""
@@ -2813,7 +2831,7 @@ class TestBoardDbSchema:
         assert caught.value.__cause__ is None
         assert caught.value.__context__ is None
 
-    @pytest.mark.parametrize("problem", ["family", "directory", "boardpart"])
+    @pytest.mark.parametrize("problem", ["family", "directory", "boardpart", "boardpart-in-custom"])
     def test_load_or_warn_warns_once_and_goes_on_without_the_board_db(
         self, tmp_path, monkeypatch, caplog, problem: str
     ):
@@ -2829,13 +2847,27 @@ class TestBoardDbSchema:
         elif problem == "directory":
             custom.mkdir()
             reason = f"Is a directory: '{custom}'"
-        else:  # BOARDPART_UNIQUE across files: zcu104's boardpart is in the bundled official.yaml
+        elif (
+            problem == "boardpart"
+        ):  # BOARDPART_UNIQUE across files: zcu104's boardpart is in the bundled official.yaml
+            import importlib.resources
+
             custom.write_text(
                 "version: fabricgate-boarddb/v1\nboards:\n"
                 "  - {board_id: my-board, display_name: Mine, device_family: xczu7ev,"
                 " boardpart: 'xilinx.com:zcu104:part0:1.1'}\n"
             )
-            reason = "boardpart 'xilinx.com:zcu104:part0:1.1'"
+            bundled = importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml"
+            reason = (
+                f"{custom}: board 'my-board' の boardpart 'xilinx.com:zcu104:part0:1.1' が {bundled} の board 'zcu104'"
+            )
+        else:  # BOARDPART_UNIQUE within custom.yaml
+            custom.write_text(
+                "version: fabricgate-boarddb/v1\nboards:\n"
+                "  - {board_id: mine-a, display_name: A, device_family: xczu7ev, boardpart: 'x.com:b:p:1'}\n"
+                "  - {board_id: mine-b, display_name: B, device_family: xczu7ev, boardpart: 'x.com:b:p:1'}\n"
+            )
+            reason = f"{custom}: board 'mine-b' の boardpart 'x.com:b:p:1' が {custom} の board 'mine-a'"
         monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "nope.yaml")
         monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
         with caplog.at_level(logging.WARNING):

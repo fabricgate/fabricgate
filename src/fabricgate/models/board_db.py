@@ -110,13 +110,13 @@ _DEFAULT_OFFICIAL = Path.home() / ".fabricgate" / "board-db" / "official.yaml"
 _DEFAULT_CUSTOM = Path.home() / ".fabricgate" / "board-db" / "custom.yaml"
 
 
-def _parse_bundled_official() -> list[BoardEntry]:
-    """Parse the official.yaml bundled with the package.
+def _bundled_official() -> Traversable:
+    """The official.yaml bundled with the package.
 
-    Uses ``importlib.resources`` text API so it works correctly in both
+    Uses ``importlib.resources`` so it works correctly in both
     editable-install and zipped-wheel environments.
     """
-    return _parse_db_file(importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml")
+    return importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml"
 
 
 def _parse_db_file(path: Traversable) -> list[BoardEntry]:
@@ -158,7 +158,7 @@ class BoardDb:
     """
 
     def __init__(self, boards: list[BoardEntry]) -> None:
-        # BOARDPART_UNIQUE: 全体で boardpart の重複を禁止
+        # BOARDPART_UNIQUE: 全体で boardpart の重複を禁止 (load() は先に、ファイル名つきで同じ検査をする)
         seen_boardparts: set[str] = set()
         for board in boards:
             if board.boardpart is not None:
@@ -189,12 +189,14 @@ class BoardDb:
         custom_path = custom_path if custom_path is not None else _DEFAULT_CUSTOM
 
         # Resolve official.yaml: explicit > user dir > bundled
+        official: Traversable | None
         if official_path is not None:
-            official_boards = _parse_db_file(official_path) if official_path.exists() else []
+            official = official_path if official_path.exists() else None
         elif _DEFAULT_OFFICIAL.exists():
-            official_boards = _parse_db_file(_DEFAULT_OFFICIAL)
+            official = _DEFAULT_OFFICIAL
         else:
-            official_boards = _parse_bundled_official()
+            official = _bundled_official()
+        official_boards = _parse_db_file(official) if official is not None else []
 
         custom_boards: list[BoardEntry] = []
         if custom_path.exists():
@@ -202,8 +204,22 @@ class BoardDb:
 
         # custom entries override official entries with the same board_id
         custom_ids = {b.board_id for b in custom_boards}
-        merged = list(custom_boards) + [b for b in official_boards if b.board_id not in custom_ids]
-        return cls(boards=merged)
+        official_boards = [b for b in official_boards if b.board_id not in custom_ids]
+
+        # BOARDPART_UNIQUE, checked here where each board's file is known; custom.yaml last, so its path leads the error
+        seen: dict[str, tuple[Traversable | None, BoardEntry]] = {}
+        for path, boards in ((official, official_boards), (custom_path, custom_boards)):
+            for board in boards:
+                if board.boardpart is None:
+                    continue
+                if board.boardpart in seen:
+                    first_path, first = seen[board.boardpart]
+                    raise ValueError(
+                        f"{path}: board '{board.board_id}' の boardpart '{board.boardpart}' が"
+                        f" {first_path} の board '{first.board_id}' と重複しています"
+                    )
+                seen[board.boardpart] = (path, board)
+        return cls(boards=custom_boards + official_boards)
 
     def lookup(self, board_id: str) -> BoardEntry | None:
         """board_id からエントリを検索する."""
