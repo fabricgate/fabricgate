@@ -12,6 +12,7 @@ from click.testing import CliRunner
 from fabricgate.cli.main import main
 from fabricgate.models.api.responses import (
     DesignSummary,
+    LoginResponse,
     QuotaDesignsInfo,
     QuotaResponse,
     QuotaStorageInfo,
@@ -472,6 +473,78 @@ def test_logout_reports_a_keychain_entry_it_could_not_remove(
     # What it did remove is still reported.
     assert "credentials.json was removed" in " ".join(result.output.split())
     assert json.loads(cred_file.read_text()) == {}
+
+
+# A made-up token: no part of it may reach the terminal (GHSA-2h78-j6cq-3mh7).
+_LEAK_TOKEN = "fgk_HEADxxxxxxxxxxxxxxxxxxxxxxxxTAIL9"
+_LEAK_REGISTRY = "http://127.0.0.1:9/api/v1"
+_LEAK_ENTRY = {"registry": _LEAK_REGISTRY, "expires_at": "2030-01-01T00:00:00Z", "scopes": []}
+# pydantic quotes the token as the input it rejects; the decode errors keep the whole file (doc, object).
+_DAMAGED_CREDENTIALS = {
+    "missing-field": json.dumps({_LEAK_REGISTRY: {"registry": _LEAK_REGISTRY, "token": _LEAK_TOKEN}}).encode(),
+    "wrong-type": json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": [_LEAK_TOKEN]}}).encode(),
+    "extra-field": json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": "tok", "access_token": _LEAK_TOKEN}}).encode(),
+    "entry-not-an-object": json.dumps({_LEAK_REGISTRY: _LEAK_TOKEN}).encode(),
+    "one-entry-without-its-key": json.dumps({"token": _LEAK_TOKEN, **_LEAK_ENTRY}).encode(),
+    "not-json": json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN}})[:-1].encode(),
+    # Saved as Latin-1: "é" is not UTF-8.
+    "not-utf8": json.dumps(
+        {_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN, "note": "caf\xe9"}}, ensure_ascii=False
+    ).encode("latin-1"),
+}
+_STORE_COMMANDS = {
+    "token list": ["token", "list"],
+    "webhook list": ["webhook", "list", "--namespace", "alice"],
+    "yank": ["yank", "alice/blink:1.0.0"],
+    "quota": ["quota"],
+    "list --remote": ["list", "--remote"],
+    "login": ["login"],
+    "logout": ["logout"],
+}
+
+
+class _ApprovingLoginClient:
+    """A registry that approves the device login at once, so login goes on to save the token."""
+
+    def __init__(self, *_args, **_kwargs) -> None:
+        pass
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_args) -> None:
+        return None
+
+    def device_authorization(self) -> dict[str, str]:
+        return {"device_code": "dev", "user_code": "ABCD-EFGH", "verification_uri": "https://example.com/device"}
+
+    def token_exchange(self, **_kwargs) -> LoginResponse:
+        return LoginResponse(token="tok-new", expires_at=datetime(2030, 1, 1, tzinfo=UTC), scopes=[])
+
+
+@pytest.mark.parametrize("command", list(_STORE_COMMANDS))
+@pytest.mark.parametrize("shape", list(_DAMAGED_CREDENTIALS))
+def test_commands_do_not_print_the_token_from_a_damaged_credentials_file(
+    monkeypatch, credential_store, shape: str, command: str
+) -> None:
+    import fabricgate.client.auth as auth_module
+    import fabricgate.sdk.auth as sdk_auth_module
+
+    _keychain, cred_file = credential_store
+    cred_file.write_bytes(_DAMAGED_CREDENTIALS[shape])
+    monkeypatch.delenv("FABRICGATE_TOKEN", raising=False)
+    monkeypatch.setattr(auth_module, "_try_keyring_save", lambda _cred: False)  # login must not reach a real keychain
+    monkeypatch.setattr(sdk_auth_module, "RegistryClient", _ApprovingLoginClient)
+    monkeypatch.setattr(sdk_auth_module.time, "sleep", lambda _seconds: None)
+
+    result = CliRunner().invoke(main, ["--registry", _LEAK_REGISTRY, *_STORE_COMMANDS[command]])
+
+    assert result.exit_code == 3, result.output
+    assert "credentials.json" in result.output
+    assert _LEAK_TOKEN[:8] not in result.output
+    assert _LEAK_TOKEN[-5:] not in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert cred_file.read_bytes() == _DAMAGED_CREDENTIALS[shape]
 
 
 # ---------------------------------------------------------------------------

@@ -5107,6 +5107,99 @@ def test_explicit_token_skips_a_corrupt_credentials_file(monkeypatch: pytest.Mon
     assert sdk_api.quota(namespace="alice", token="tok", registry="http://test").namespace == "alice"
 
 
+# A made-up token: no part of it may reach an error message (GHSA-2h78-j6cq-3mh7).
+_LEAK_TOKEN = "fgk_HEADxxxxxxxxxxxxxxxxxxxxxxxxTAIL9"
+_LEAK_REGISTRY = "http://127.0.0.1:9/api/v1"
+_LEAK_ENTRY = {"registry": _LEAK_REGISTRY, "expires_at": "2030-01-01T00:00:00Z", "scopes": []}
+# pydantic quotes the token as the input it rejects; the decode errors keep the whole file (doc, object).
+_DAMAGED_CREDENTIALS = {
+    "missing-field": json.dumps({_LEAK_REGISTRY: {"registry": _LEAK_REGISTRY, "token": _LEAK_TOKEN}}).encode(),
+    "wrong-type": json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": [_LEAK_TOKEN]}}).encode(),
+    "extra-field": json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": "tok", "access_token": _LEAK_TOKEN}}).encode(),
+    "entry-not-an-object": json.dumps({_LEAK_REGISTRY: _LEAK_TOKEN}).encode(),
+    "one-entry-without-its-key": json.dumps({"token": _LEAK_TOKEN, **_LEAK_ENTRY}).encode(),
+    "not-json": json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN}})[:-1].encode(),
+    # Saved as Latin-1: "é" is not UTF-8.
+    "not-utf8": json.dumps(
+        {_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN, "note": "caf\xe9"}}, ensure_ascii=False
+    ).encode("latin-1"),
+}
+_STORE_CALLS = {
+    "token_list": lambda: sdk_api.token_list(registry=_LEAK_REGISTRY),
+    "webhook_list": lambda: sdk_api.webhook_list(namespace="alice", registry=_LEAK_REGISTRY),
+    "yank": lambda: sdk_api.yank("alice/blink:1.0.0", registry=_LEAK_REGISTRY),
+    "quota": lambda: sdk_api.quota(registry=_LEAK_REGISTRY),
+    "list_remote": lambda: sdk_api.list_remote(registry=_LEAK_REGISTRY),
+    "login": lambda: sdk_api.login(registry=_LEAK_REGISTRY, poll_interval=0),
+    "load_credentials": lambda: sdk_api.auth.load_credentials(_LEAK_REGISTRY),
+    "delete_credentials": lambda: sdk_api.auth.delete_credentials(_LEAK_REGISTRY),
+}
+
+
+@pytest.mark.usefixtures("fake_clock")
+@pytest.mark.parametrize("call", list(_STORE_CALLS))
+@pytest.mark.parametrize("shape", list(_DAMAGED_CREDENTIALS))
+def test_a_damaged_credentials_file_does_not_put_the_token_in_the_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, shape: str, call: str
+) -> None:
+    """The message, the traceback and every exception in the chain, attributes included, leave the token out."""
+    import traceback
+
+    from fabricgate.client import auth as _auth
+
+    p = tmp_path / "credentials.json"
+    p.write_bytes(_DAMAGED_CREDENTIALS[shape])
+    monkeypatch.setattr(_auth, "load_credentials", _real_load_credentials)  # undo the autouse stub
+    monkeypatch.setattr(_auth, "_DEFAULT_CRED_PATH", p)
+    monkeypatch.setattr(_auth, "_try_keyring_load", lambda _registry: None)
+    monkeypatch.setattr(_auth, "_try_keyring_save", lambda _cred: False)
+    monkeypatch.setattr(_auth, "_try_keyring_delete", lambda _registry: False)
+    monkeypatch.setattr(_auth, "_keyring_has", lambda _registry: False)
+    _patch_all_rc(monkeypatch, _FakeLoginRegistryClient)
+
+    with pytest.raises((sdk_api.SDKError, ValueError)) as exc_info:
+        _STORE_CALLS[call]()
+
+    if isinstance(exc_info.value, sdk_api.SDKError):
+        assert exc_info.value.code == ExitKind.INVALID
+        assert "credentials.json" in str(exc_info.value)
+    text = "".join(traceback.format_exception(exc_info.value))
+    assert _LEAK_TOKEN[:8] not in text
+    assert _LEAK_TOKEN[-5:] not in text
+    chain: list[BaseException] = []
+    pending: list[BaseException | None] = [exc_info.value]
+    while pending:
+        exc = pending.pop()
+        if exc is not None and exc not in chain:
+            chain.append(exc)
+            pending += [exc.__cause__, exc.__context__]
+    for exc in chain:
+        # vars() holds JSONDecodeError.doc; a UnicodeDecodeError keeps the file in args and object.
+        kept = repr((str(exc), exc.args, vars(exc), getattr(exc, "object", None)))
+        assert _LEAK_TOKEN[:8] not in kept, type(exc).__name__
+        assert _LEAK_TOKEN[-5:] not in kept, type(exc).__name__
+    assert p.read_bytes() == _DAMAGED_CREDENTIALS[shape]
+
+
+def test_a_damaged_keychain_entry_does_not_put_the_token_in_the_log(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A keychain entry that is not valid credentials is skipped, and the debug log does not quote it."""
+    import logging
+
+    import keyring
+
+    from fabricgate.client import auth as _auth
+
+    entry = json.dumps({"registry": _LEAK_REGISTRY, "token": _LEAK_TOKEN})
+    monkeypatch.setattr(keyring, "get_password", lambda _svc, _user: entry)
+    monkeypatch.setattr(_auth, "_DEFAULT_CRED_PATH", tmp_path / "credentials.json")
+    with caplog.at_level(logging.DEBUG):
+        assert _real_load_credentials(_LEAK_REGISTRY) is None
+    assert _LEAK_TOKEN[:8] not in caplog.text
+    assert _LEAK_TOKEN[-5:] not in caplog.text
+
+
 def test_push_reraises_unexpected_index_load_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setattr(
         _sdk_designs_push_mod,

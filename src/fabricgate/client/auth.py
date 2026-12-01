@@ -15,6 +15,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
 
+from pydantic import ValidationError
+
 from fabricgate.models.cli import Credentials
 
 _log = logging.getLogger(__name__)
@@ -91,11 +93,37 @@ def _try_keyring_delete(registry: str) -> bool:
 def _load_creds_file(path: Path) -> dict[str, Credentials]:
     if not path.exists():
         return {}
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = _read_json(path)
     if not isinstance(data, dict):
         # Callers report a ValueError as a damaged credential store (exit 3), not a traceback.
         raise ValueError("the credentials file is not a JSON object")
-    return {k: Credentials.model_validate_json(json.dumps(v)) for k, v in data.items()}
+    creds: dict[str, Credentials] = {}
+    for key, value in data.items():
+        try:
+            creds[key] = Credentials.model_validate_json(json.dumps(value))
+            continue
+        except ValidationError as exc:
+            problems = ", ".join(f"{_field_path(error['loc'])}: {error['type']}" for error in exc.errors())
+        # Raised outside the except block: pydantic's message and the error itself quote the entry, token included.
+        raise ValueError(f"an entry in the credentials file is not valid ({problems})")
+    return creds
+
+
+def _read_json(path: Path) -> object:
+    """The JSON in *path*; a file that is not UTF-8 or not JSON is a ValueError that names only the position."""
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except UnicodeDecodeError as exc:
+        problem = f"the credentials file is not UTF-8 (byte {exc.start})"
+    except json.JSONDecodeError as exc:
+        problem = f"the credentials file is not JSON (line {exc.lineno}, column {exc.colno})"
+    # Raised outside the except blocks: UnicodeDecodeError.object and JSONDecodeError.doc hold the whole file.
+    raise ValueError(problem)
+
+
+def _field_path(loc: tuple[int | str, ...]) -> str:
+    """*loc* without the keys taken from the file (an unknown field name, or the token itself in a malformed file)."""
+    return ".".join(str(part) for part in loc if isinstance(part, int) or part in Credentials.model_fields) or "entry"
 
 
 def _save_creds_file(creds: dict[str, Credentials], path: Path) -> None:
