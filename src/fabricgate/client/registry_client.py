@@ -280,13 +280,14 @@ class _DeadlineStream(httpcore2.NetworkStream):
         if deadline is None:
             return self._stream.read(max_bytes, timeout)
         left = deadline.left()
+        if left > 0 and timeout is not None and timeout < left:
+            return self._stream.read(max_bytes, timeout)
         if left > 0:
             try:
-                return self._stream.read(max_bytes, left if timeout is None else min(timeout, left))
+                return self._stream.read(max_bytes, left)
             except httpcore2.ReadTimeout:
-                if deadline.left() > 0:
-                    raise
-        # Outside the except: a timeout cut short by the deadline is reported as the deadline.
+                pass
+        # Outside the except: a read cut short by the deadline is reported as the deadline.
         raise httpcore2.ReadTimeout(deadline.message())
 
     def write(self, buffer: bytes, timeout: float | None = None) -> None:
