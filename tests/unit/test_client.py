@@ -432,20 +432,28 @@ class TestAuth:
             delete_credentials("https://r.example.com", p)
         assert json.loads(p.read_text()) == {}
 
-    def test_locked_keychain_is_raised(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """#235: a keychain that cannot be read may still hold the login, so it is not "nothing saved"."""
+    @pytest.mark.parametrize("error", ["locked", "macos"])
+    def test_keychain_that_cannot_be_read_is_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str
+    ) -> None:
+        """#235: a keychain that cannot be read may still hold the login, so it is not "nothing saved".
+
+        macOS reports a locked keychain without a prompt (-25308) as a plain KeyringError.
+        """
         import keyring as _keyring_module
-        from keyring.errors import KeyringLocked
+        from keyring.errors import KeyringError, KeyringLocked
 
-        def _locked(_svc: str, _user: str) -> None:
-            raise KeyringLocked("unlock prompt dismissed")
+        def _unreadable(_svc: str, _user: str) -> None:
+            if error == "locked":
+                raise KeyringLocked("unlock prompt dismissed")
+            raise KeyringError("Can't get password from keychain: (-25308, 'Unknown Error')")
 
-        monkeypatch.setattr(_keyring_module, "get_password", _locked)
-        monkeypatch.setattr(_keyring_module, "delete_password", _locked)
+        monkeypatch.setattr(_keyring_module, "get_password", _unreadable)
+        monkeypatch.setattr(_keyring_module, "delete_password", _unreadable)
         p = tmp_path / "creds.json"
         p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
 
-        with pytest.raises(OSError, match="locked"):
+        with pytest.raises(OSError, match="cannot be checked"):
             delete_credentials("https://r.example.com", p)
         assert json.loads(p.read_text()) == {}
 

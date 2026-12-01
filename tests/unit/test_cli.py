@@ -444,11 +444,16 @@ def test_logout_reports_a_credentials_file_it_cannot_update(
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
-@pytest.mark.parametrize("failing", ["delete_password", "get_password"])
-def test_logout_reports_a_keychain_entry_it_could_not_remove(monkeypatch, credential_store, failing: str) -> None:
-    """#235: a delete that fails, or a locked keychain, must not turn into "No saved credentials"."""
+@pytest.mark.parametrize(
+    ("failing", "error"),
+    [("delete_password", "PasswordDeleteError"), ("get_password", "KeyringLocked"), ("get_password", "KeyringError")],
+)
+def test_logout_reports_a_keychain_entry_it_could_not_remove(
+    monkeypatch, credential_store, failing: str, error: str
+) -> None:
+    """#235: a delete that fails, or a keychain it cannot read, must not turn into "No saved credentials"."""
     import keyring
-    from keyring.errors import KeyringLocked, PasswordDeleteError
+    import keyring.errors
 
     keychain, cred_file = credential_store
     reg = "https://r.example.com/api/v1"
@@ -456,7 +461,7 @@ def test_logout_reports_a_keychain_entry_it_could_not_remove(monkeypatch, creden
     cred_file.write_text(json.dumps({reg: _stored(reg)}))
 
     def _fail(_svc, _user):
-        raise (PasswordDeleteError if failing == "delete_password" else KeyringLocked)("locked")
+        raise getattr(keyring.errors, error)("locked")
 
     monkeypatch.setattr(keyring, failing, _fail)
     result = CliRunner().invoke(main, ["--registry", reg, "logout"])

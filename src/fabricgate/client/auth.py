@@ -53,19 +53,20 @@ def _try_keyring_save(cred: Credentials) -> bool:
 
 
 def _keyring_has(registry: str) -> bool:
-    """Whether the keychain holds an entry for *registry*; False without a usable keyring.
+    """Whether the keychain holds an entry for *registry*; False without a keyring.
 
-    A locked keychain raises ``OSError``: it may hold one.
+    A keychain that cannot be read (locked, access denied) raises ``OSError``: it may hold one.
     """
     import keyring
-    from keyring.errors import KeyringLocked
+    from keyring.errors import NoKeyringError
 
     try:
         return keyring.get_password(_KEYRING_SERVICE, registry) is not None
-    except KeyringLocked as exc:
-        raise OSError(f"the OS keychain is locked ({exc})") from exc
-    except Exception:
+    except NoKeyringError:
         return False
+    except Exception as exc:
+        # Not only KeyringLocked: macOS reports a locked keychain without a prompt as a plain KeyringError.
+        raise OSError(f"the OS keychain cannot be checked ({exc})") from exc
 
 
 def _try_keyring_delete(registry: str) -> bool:
@@ -183,7 +184,7 @@ def delete_credentials(registry: str, path: Path | None = None) -> list[Literal[
     leaving that entry would bring the old token back once the keychain is empty.
     Returns where credentials were removed from (``"keyring"``, ``"file"``), empty if none were saved.
     Raises ``OSError`` when an entry may stay behind: the file cannot be rewritten, or the keychain kept
-    it or is locked.
+    it or cannot be read.
     """
     keys = _keys(registry)
     deleted = [_try_keyring_delete(key) for key in keys]
