@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -22,6 +23,8 @@ from fabricgate.client.validator import (
 from fabricgate.models.common import load_yaml
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import NanopynqManifest, PlatformManifest, parse_platform_manifest
+
+logger = logging.getLogger(__name__)
 
 
 def _is_placeholder_sha256(sha256: str) -> bool:
@@ -156,6 +159,17 @@ def load_platform_manifest(manifest_path: Path) -> PlatformManifest:
     return parse_platform_manifest(content)
 
 
+def _board_db_families() -> frozenset[str] | None:
+    """The device families of the boards in the Board DB, or None when it cannot be read."""
+    from fabricgate.models.board_db import BoardDb
+
+    try:
+        return frozenset(board.device_family for board in BoardDb.load().boards)
+    except (OSError, ValueError, yaml.YAMLError):
+        # The family check is advice only: a damaged custom.yaml does not stop a push.
+        return None
+
+
 def collect_artifacts(
     project_dir: Path,
     index: DesignIndex,
@@ -232,6 +246,16 @@ def collect_artifacts(
         # Pull would refuse it: the files would overwrite each other or the manifest.
         if problem := manifest_filename_problem(manifest):
             raise PublishError(f"{manifest_rel}: {problem}")
+        if manifest.device_family is not None:
+            # A warning, not an error: a custom-* board's family need not be in the Board DB (#243).
+            known_families = _board_db_families()
+            if known_families is not None and manifest.device_family not in known_families:
+                logger.warning(
+                    "%s: device_family '%s' is not the family of any board in the Board DB "
+                    "— accepted anyway; check the spelling",
+                    manifest_rel,
+                    manifest.device_family,
+                )
 
         # Collect artifact files from the manifest
         artifact_dir = manifest_path.parent

@@ -135,6 +135,9 @@ PlatformId = Annotated[
 ]
 """Platform identifier: ``device/runtime``."""
 
+DeviceFamily = Annotated[str, Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")]
+"""Device family (``xczu7ev``, ``gw1n-9c``): the form of a board ID, so ``generic-{device_family}`` is one."""
+
 DesignRef = Annotated[
     str,
     Field(

@@ -252,7 +252,7 @@ def _verify_dir(
     try:
         # One read: the bytes that are parsed are the bytes that are hashed.
         manifest_bytes = manifest_path.read_bytes()
-        manifest = parse_platform_manifest(manifest_bytes.decode("utf-8"))
+        manifest = parse_platform_manifest(manifest_bytes.decode("utf-8"), published=True)
     except (ValidationError, yaml.YAMLError, UnicodeDecodeError) as exc:
         raise SDKError(f"Invalid manifest {manifest_path}: {exc}", code=ExitKind.INVALID) from exc
     except OSError as exc:
