@@ -588,8 +588,8 @@ def _login_over_mock_http(
         return httpx2.Response(status, json=body, headers=headers)
 
     class _MockTransportClient(RegistryClient):
-        def __init__(self, base_url: str, token: str | None = None) -> None:
-            super().__init__(base_url=base_url, token=token)
+        def __init__(self, base_url: str, token: str | None = None, **kwargs: Any) -> None:
+            super().__init__(base_url=base_url, token=token, **kwargs)
             self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(handler))
 
     sleeps: list[float] = []
@@ -842,8 +842,8 @@ def test_login_parses_oauth_response_and_raw_pending(monkeypatch: pytest.MonkeyP
         return httpx2.Response(status, json=body)
 
     class _MockTransportClient(RegistryClient):
-        def __init__(self, base_url: str, token: str | None = None) -> None:
-            super().__init__(base_url=base_url, token=token)
+        def __init__(self, base_url: str, token: str | None = None, **kwargs: Any) -> None:
+            super().__init__(base_url=base_url, token=token, **kwargs)
             self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(handler))
 
     monkeypatch.setattr(_sdk_auth_mod, "RegistryClient", _MockTransportClient)
@@ -936,6 +936,42 @@ def test_login_404_on_a_url_with_a_path_is_not_rewritten(monkeypatch: pytest.Mon
     with pytest.raises(sdk_api.SDKError) as excinfo:
         sdk_api.login(registry="https://registry.example/api/v1", poll_interval=0)
     assert str(excinfo.value) == "[404] NOT_FOUND: Not Found"
+
+
+@pytest.mark.parametrize("registry", ["http://registry.example/api/v1", "http://10.0.0.5:8000/api/v1"])
+def test_login_refuses_a_plain_http_registry_before_any_request(monkeypatch: pytest.MonkeyPatch, registry: str) -> None:
+    """#223: every later command would refuse the saved token, so login refuses up front, like they do."""
+    from fabricgate.client.registry_client import RegistryClient
+
+    def _no_request(_self: RegistryClient) -> dict[str, Any]:
+        raise AssertionError("login must not send a request to a plain-http registry")
+
+    monkeypatch.setattr(RegistryClient, "device_authorization", _no_request)
+    monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda *_a, **_kw: pytest.fail("must not save"))
+
+    with pytest.raises(sdk_api.SDKError) as excinfo:
+        sdk_api.login(registry=registry, on_user_code=lambda *_a: pytest.fail("no user code"))
+    assert excinfo.value.code == sdk_api.ExitKind.INVALID
+    assert "plain http" in str(excinfo.value)
+
+
+@pytest.mark.usefixtures("fake_clock")
+@pytest.mark.parametrize(
+    "registry", ["http://localhost:8000/api/v1", "http://127.0.0.1:9/api/v1", "http://[::1]:8000/api/v1"]
+)
+def test_login_to_a_plain_http_loopback_registry_is_allowed(monkeypatch: pytest.MonkeyPatch, registry: str) -> None:
+    """#223: a local registry may use plain http, as for the commands that send the token."""
+    from fabricgate.client.registry_client import RegistryClient
+
+    fake = _FakeLoginRegistryClient()
+    monkeypatch.setattr(RegistryClient, "device_authorization", lambda _self: fake.device_authorization())
+    monkeypatch.setattr(RegistryClient, "token_exchange", lambda _self, **kw: fake.token_exchange(**kw))
+    saved: list[Any] = []
+    monkeypatch.setattr(sdk_api.auth, "save_credentials", lambda cred, path=None: saved.append(cred) or "file")
+
+    result = sdk_api.login(registry=registry, poll_interval=0)
+    assert result.registry == registry
+    assert [c.token for c in saved] == ["tok-test-123"]
 
 
 # ---------------------------------------------------------------------------
