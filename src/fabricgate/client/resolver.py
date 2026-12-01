@@ -51,7 +51,7 @@ def satisfies(version: str, constraint: str) -> bool:
 def family_fallback_platform(platform: str, board_db: BoardDb | None = None) -> str | None:
     """The ``generic-{device_family}/{runtime}`` platform that may serve *platform*, if the board DB knows it.
 
-    ``None`` for a ``generic-*`` platform, a board the DB does not list, or a damaged DB.
+    ``None`` for a ``generic-*`` platform, a board the DB does not list, or a damaged DB (after a warning).
     """
     if "/" not in platform:
         return None
@@ -59,21 +59,11 @@ def family_fallback_platform(platform: str, board_db: BoardDb | None = None) -> 
     if board_id.startswith("generic-"):
         return None
 
-    import yaml
+    from fabricgate.models.board_db import _load_or_warn
 
-    from fabricgate.models.board_db import BoardDb
-
-    try:
-        db = board_db if board_db is not None else BoardDb.load()
-        board = db.lookup(board_id)
-    except (OSError, ValueError, yaml.YAMLError):
-        # fallback は加算的: board-db 破損で従来エラー経路を壊さない。
-        # 捕捉するのは BoardDb.load() の破損系のみ —
-        #   OSError: YAML 読み込み失敗 / yaml.YAMLError: 不正 YAML /
-        #   ValueError: schema 不一致 (pydantic ValidationError を含む) と
-        #   boardpart 重複 (BoardDb.__init__)。
-        # プログラミングエラー (AttributeError/TypeError 等) は透過させる。
-        return None
+    # fallback は加算的: board-db 破損で従来エラー経路を壊さない (警告だけ出して fallback しない)。
+    db = board_db if board_db is not None else _load_or_warn()
+    board = db.lookup(board_id) if db is not None else None
     return f"generic-{board.device_family}/{runtime}" if board is not None else None
 
 

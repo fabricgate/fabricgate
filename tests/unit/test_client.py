@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
+import shutil
 import sys
 from datetime import UTC, datetime
 from pathlib import Path
@@ -692,22 +694,47 @@ class TestFamilyFallbackResolution:
         entry = resolver.resolve_platform(idx, "pynq-z2/pynq")
         assert entry.platform == "generic-xc7z020/pynq"
 
+    @pytest.mark.parametrize(
+        ("name", "text", "board_id"),
+        [
+            ("official.yaml", "boards: [unclosed", "pynq-z2"),
+            # #257 refuses the whole custom.yaml, so its boards lose the fallback too (#263).
+            (
+                "custom.yaml",
+                "version: fabricgate-boarddb/v1\nboards:\n"
+                "  - {board_id: my-board, display_name: Mine, device_family: XC7Z020}\n",
+                "my-board",
+            ),
+        ],
+        ids=["official-yaml", "custom-family"],
+    )
     def test_corrupt_board_db_falls_back_to_resolution_error(
-        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+        self,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+        name: str,
+        text: str,
+        board_id: str,
     ) -> None:
         """壊れた user board-db は fallback をスキップし、従来の ResolutionError に落とす.
 
         fallback は加算的変更: board-db 破損 (不正 YAML / schema 不一致 / boardpart
         重複) が未処理トレースバックとして CLI まで漏れてはならない (早期
         レビュー S-1)。従来どおり exit 5 経路の ResolutionError になること。
+        ただし黙っては捨てず、ファイル名と理由を 1 度だけ警告する (#263)。
         """
-        bad_yaml = tmp_path / "official.yaml"
-        bad_yaml.write_text("boards: [unclosed", encoding="utf-8")
-        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", bad_yaml)
-        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", tmp_path / "nope.yaml")
+        bad_yaml = tmp_path / name
+        bad_yaml.write_text(text, encoding="utf-8")
+        other = tmp_path / "nope.yaml"
+        official, custom = (bad_yaml, other) if name == "official.yaml" else (other, bad_yaml)
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", official)
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
         idx = self._index_with("generic-xc7z020/pynq")
-        with pytest.raises(resolver.ResolutionError, match="not found"):
-            resolver.resolve_platform_detailed(idx, "pynq-z2/pynq")
+        with caplog.at_level(logging.WARNING), pytest.raises(resolver.ResolutionError, match="not found"):
+            resolver.resolve_platform_detailed(idx, f"{board_id}/pynq")
+        [message] = caplog.messages
+        assert message.startswith(f"The Board DB cannot be loaded, so none of its boards are used: {bad_yaml}: ")
 
     def test_programming_error_in_lookup_propagates(self) -> None:
         """lookup 中の TypeError 等のプログラミングエラーは ResolutionError に化けない.
@@ -1491,9 +1518,21 @@ def test_collect_artifacts_does_not_warn_on_a_device_family_the_board_db_lists(
 def test_collect_artifacts_skips_the_family_check_with_a_damaged_board_db(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, custom_db: str
 ) -> None:
-    """The check is advice: an unreadable custom.yaml does not stop the push (pull's fallback ignores it too)."""
+    """The check is advice: an unreadable custom.yaml does not stop the push, which says once why (#263)."""
     _family_project(tmp_path, "xc7z02", monkeypatch, custom_db=custom_db)
-    assert _collect_family_project(tmp_path, caplog) == ""
+    # A second platform with a device_family: the Board DB is loaded, and the warning given, once per push.
+    project = tmp_path / "project"
+    shutil.copytree(project / "xc7z020" / "pynq", project / "pynq-z2" / "pynq")
+    idx_path = project / "fabricgate-index.yaml"
+    idx_data = yaml.safe_load(idx_path.read_text())
+    idx_data["platforms"].append({**idx_data["platforms"][0], "platform": "pynq-z2/pynq"})
+    idx_path.write_text(yaml.safe_dump(idx_data))
+
+    logged = _collect_family_project(tmp_path, caplog)
+    assert "is not the family of any board" not in logged
+    [message] = caplog.messages
+    custom = tmp_path / "custom.yaml"
+    assert message.startswith(f"The Board DB cannot be loaded, so none of its boards are used: {custom}: ")
 
 
 def test_collect_artifacts_refuses_a_device_family_not_in_board_id_form(

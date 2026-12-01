@@ -283,7 +283,7 @@ bitstream のコンテナ形式に**型次元（enum フィールド）は存在
 デバイスファミリの名前（`xczu7ev`、`xc7z020`、`gw1n-9c`、`ice40up5k` など。決め方は board-db-schema.md §3.2）。情報用で、省略してよい。
 
 - 形式は board ID と同じ `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`（小文字英数字とハイフン。先頭と末尾はハイフン不可）。`fabricgate push` が `custom-*` の昇格先にする `generic-{device_family}` を board ID にするため。合わない manifest はスキーマ違反で、`push` と `build` は exit 3 で断る。`pull` と `verify` はこの値を使わないので形式を確かめない（形式を確かめる前に publish された版も取得・検証できる）。
-- Board DB のどのボードの `device_family` にも無い値は受け付ける。Board DB に無いデバイスの `custom-*` ボードがあるため。綴りの誤りかもしれないので、`fabricgate push` は警告を出してそのまま送る。Board DB（`custom.yaml` を含む）が読めないときは確かめない。
+- Board DB のどのボードの `device_family` にも無い値は受け付ける。Board DB に無いデバイスの `custom-*` ボードがあるため。綴りの誤りかもしれないので、`fabricgate push` は警告を出してそのまま送る。Board DB（`custom.yaml` を含む）が読めないときは、その旨を警告して確かめない（board-db-schema.md §2）。
 
 ---
 

@@ -577,7 +577,7 @@ class TestBuildCmd:
             input="myns/my-design\n1.0.0\npynq\nLED blink\n\n",
         )
         assert result.exit_code == 4, result.output
-        assert "Board DB load failed" in result.output
+        assert f"Board DB load failed: {custom}: 1 validation error" in result.output  # #263: names the file
         assert "boards.0.device_family" in result.output
         assert "XCZU7EV" in result.output
         assert not (tmp_path / "my-design").exists()

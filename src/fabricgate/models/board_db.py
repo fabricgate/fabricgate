@@ -8,6 +8,8 @@ Loads ``official.yaml`` (CLI bundle) and ``custom.yaml`` (user-managed) from
 from __future__ import annotations
 
 import importlib.resources
+import logging
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +24,8 @@ __all__ = [
     "BoardEntry",
     "BoardInterface",
 ]
+
+_log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Sub-models
@@ -106,22 +110,28 @@ _DEFAULT_OFFICIAL = Path.home() / ".fabricgate" / "board-db" / "official.yaml"
 _DEFAULT_CUSTOM = Path.home() / ".fabricgate" / "board-db" / "custom.yaml"
 
 
-def _parse_bundled_official() -> list[BoardEntry]:
-    """Parse the official.yaml bundled with the package.
+def _bundled_official() -> Traversable:
+    """The official.yaml bundled with the package.
 
-    Uses ``importlib.resources`` text API so it works correctly in both
+    Uses ``importlib.resources`` so it works correctly in both
     editable-install and zipped-wheel environments.
     """
-    ref = importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml"
-    text = ref.read_text(encoding="utf-8")
-    data: Any = yaml.safe_load(text)
-    return BoardDbFile.model_validate(data).boards
+    return importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml"
 
 
-def _parse_db_file(path: Path) -> list[BoardEntry]:
-    """Parse a Board DB YAML file and return its board entries."""
-    data: Any = load_yaml(path.read_text(encoding="utf-8"))
-    return BoardDbFile.model_validate(data).boards
+def _parse_db_file(path: Traversable) -> list[BoardEntry]:
+    """Parse a Board DB YAML file and return its board entries.
+
+    A file that is not UTF-8, not YAML or breaks a Board DB rule raises a ``ValueError`` that starts with
+    the file's path (an ``OSError`` already names it).
+    """
+    try:
+        data: Any = load_yaml(path.read_text(encoding="utf-8"))
+        return BoardDbFile.model_validate(data).boards
+    except (ValueError, yaml.YAMLError) as exc:
+        reason = str(exc)
+    # Raised outside the except, so the error has no cause or context.
+    raise ValueError(f"{path}: {reason}")
 
 
 # ---------------------------------------------------------------------------
@@ -148,7 +158,7 @@ class BoardDb:
     """
 
     def __init__(self, boards: list[BoardEntry]) -> None:
-        # BOARDPART_UNIQUE: 全体で boardpart の重複を禁止
+        # BOARDPART_UNIQUE: 全体で boardpart の重複を禁止 (load() は先に、ファイル名つきで同じ検査をする)
         seen_boardparts: set[str] = set()
         for board in boards:
             if board.boardpart is not None:
@@ -179,12 +189,14 @@ class BoardDb:
         custom_path = custom_path if custom_path is not None else _DEFAULT_CUSTOM
 
         # Resolve official.yaml: explicit > user dir > bundled
+        official: Traversable | None
         if official_path is not None:
-            official_boards = _parse_db_file(official_path) if official_path.exists() else []
+            official = official_path if official_path.exists() else None
         elif _DEFAULT_OFFICIAL.exists():
-            official_boards = _parse_db_file(_DEFAULT_OFFICIAL)
+            official = _DEFAULT_OFFICIAL
         else:
-            official_boards = _parse_bundled_official()
+            official = _bundled_official()
+        official_boards = _parse_db_file(official) if official is not None else []
 
         custom_boards: list[BoardEntry] = []
         if custom_path.exists():
@@ -192,8 +204,22 @@ class BoardDb:
 
         # custom entries override official entries with the same board_id
         custom_ids = {b.board_id for b in custom_boards}
-        merged = list(custom_boards) + [b for b in official_boards if b.board_id not in custom_ids]
-        return cls(boards=merged)
+        official_boards = [b for b in official_boards if b.board_id not in custom_ids]
+
+        # BOARDPART_UNIQUE, checked here where each board's file is known; custom.yaml last, so its path leads the error
+        seen: dict[str, tuple[Traversable | None, BoardEntry]] = {}
+        for path, boards in ((official, official_boards), (custom_path, custom_boards)):
+            for board in boards:
+                if board.boardpart is None:
+                    continue
+                if board.boardpart in seen:
+                    first_path, first = seen[board.boardpart]
+                    raise ValueError(
+                        f"{path}: board '{board.board_id}' の boardpart '{board.boardpart}' が"
+                        f" {first_path} の board '{first.board_id}' と重複しています"
+                    )
+                seen[board.boardpart] = (path, board)
+        return cls(boards=custom_boards + official_boards)
 
     def lookup(self, board_id: str) -> BoardEntry | None:
         """board_id からエントリを検索する."""
@@ -221,3 +247,14 @@ class BoardDb:
     def boards(self) -> list[BoardEntry]:
         """全ボードエントリのリスト."""
         return list(self._boards)
+
+
+def _load_or_warn() -> BoardDb | None:
+    """:meth:`BoardDb.load`, or ``None`` after a warning when it cannot be loaded."""
+    try:
+        return BoardDb.load()
+    except (OSError, ValueError) as exc:
+        # Only what a damaged or unreadable file raises: a programming error (TypeError and such) still surfaces.
+        reason = str(exc)
+    _log.warning("The Board DB cannot be loaded, so none of its boards are used: %s", reason)
+    return None
