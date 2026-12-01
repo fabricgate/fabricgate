@@ -193,8 +193,12 @@ every character escaped.
 _MAX_ERROR_BODY_BYTES = 64 * 1024
 """How much of an error response the client reads; a longer body is not an error envelope."""
 
-_STORAGE_ERROR_CODE = re.compile(rb"<Code>([A-Za-z0-9]{1,64})</Code>")
-"""The error code in storage's XML answer to an upload (S3's ``<Code>``), the only part of that answer shown."""
+_STORAGE_ERROR_CODE = re.compile(rb"(?:\xef\xbb\xbf)?(?:<\?xml[^>]*>)?\s*<Error>\s*<Code>([A-Za-z0-9]{1,64})</Code>")
+"""The error code in storage's XML answer to an upload (S3's ``<Code>``), the only part of that answer shown.
+
+Matched from the start of the answer: only a ``<Code>`` that is the first element in the root ``<Error>`` counts, not
+one in a comment, a CDATA section or another element, which can quote the request.
+"""
 
 RESPONSE_READ_SECONDS = 120.0
 """How long the client waits for and reads a JSON response, Platform Manifest or error body, or storage's answer to
@@ -948,9 +952,9 @@ class RegistryClient:
             ):
                 if resp.is_success:
                     return
-                # Read a bounded prefix, never an endless body. Only the code is shown: an S3 error can carry the
-                # access key ID and the string that was signed.
-                code = _STORAGE_ERROR_CODE.search(_read_prefix(resp, _MAX_ERROR_BODY_BYTES))
+                # Read a bounded prefix, never an endless body, and cut it at the limit: a chunk can run past it.
+                # Only the code is shown: an S3 error can carry the access key ID and the string that was signed.
+                code = _STORAGE_ERROR_CODE.match(_read_prefix(resp, _MAX_ERROR_BODY_BYTES)[:_MAX_ERROR_BODY_BYTES])
         except (httpx2.InvalidURL, UnicodeError):
             # A lone surrogate fails as a UnicodeError, and a host IDNA cannot encode only when connecting.
             # Not quoted: httpx2's text can quote a part of the URL, which carries a presigned signature.

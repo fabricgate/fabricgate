@@ -2729,6 +2729,10 @@ def _assert_refused_as_not_valid(exc: BaseException) -> None:
     assert exc.__context__ is None
 
 
+_SECRET_PLAIN = _SECRET.replace("_", "")
+"""_SECRET in letters and digits only, which the error code pattern accepts."""
+
+
 @pytest.mark.parametrize(
     ("body", "code"),
     [
@@ -2741,11 +2745,32 @@ def _assert_refused_as_not_valid(exc: BaseException) -> None:
         ),
         (f"<html><body>Forbidden {_SECRET}</body></html>", ""),
         (f"<Error><Code>Access Denied</Code><Message>{_SECRET}</Message></Error>", ""),
+        (
+            '\ufeff<?xml version="1.0" encoding="utf-8"?>\n<Error>\n  <Code>AuthenticationFailed</Code>\n'
+            f"  <Message>{_SECRET}</Message>\n</Error>",
+            "AuthenticationFailed",
+        ),
         (f"<Error><Code><![CDATA[{_SECRET}]]></Code></Error>", ""),
         ("<Error><Code>" + "A" * 65 + "</Code></Error>", ""),
+        # Only the first child of the root <Error> counts, not a <Code> in a CDATA section or a comment before it.
+        (f"<Error><Message><![CDATA[<Code>{_SECRET_PLAIN}</Code>]]></Message><Code>AccessDenied</Code></Error>", ""),
+        (f"<!-- <Code>{_SECRET_PLAIN}</Code> --><Error><Code>AccessDenied</Code></Error>", ""),
+        # One chunk that runs past the 64 KiB read: nothing after the limit is searched.
+        (" " * 64 * 1024 + "<Error><Code>BeyondLimit</Code></Error>", ""),
         ("", ""),
     ],
-    ids=["s3", "not-xml", "code-with-space", "code-with-markup", "code-too-long", "empty"],
+    ids=[
+        "s3",
+        "not-xml",
+        "code-with-space",
+        "bom-and-indented",
+        "code-with-markup",
+        "code-too-long",
+        "code-in-cdata",
+        "code-in-comment",
+        "code-past-the-limit",
+        "empty",
+    ],
 )
 def test_a_storage_error_is_reported_by_its_status_and_plain_code_alone(
     monkeypatch: pytest.MonkeyPatch, body: str, code: str
