@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import datetime
 from enum import StrEnum
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
+
+from fabricgate.models.common import ApiResponseModel, FabricGateModel
 
 
 class MemberRole(StrEnum):
@@ -17,7 +19,7 @@ class MemberRole(StrEnum):
     READ = "read"
 
 
-class NamespaceMemberResponse(BaseModel):
+class NamespaceMemberResponse(ApiResponseModel):
     """Response model for a single namespace member."""
 
     model_config = ConfigDict(from_attributes=True)
@@ -33,21 +35,21 @@ class NamespaceMemberResponse(BaseModel):
     joined_at: datetime
 
 
-class NamespaceMembersListResponse(BaseModel):
+class NamespaceMembersListResponse(ApiResponseModel):
     """Response model for namespace members list."""
 
     members: list[NamespaceMemberResponse]
     total: int
 
 
-class AddMemberRequest(BaseModel):
+class AddMemberRequest(FabricGateModel):
     """Request model to add a new member to a namespace."""
 
     username: str = Field(..., min_length=1, max_length=64)
     role: MemberRole = Field(...)
 
 
-class UpdateMemberRoleRequest(BaseModel):
+class UpdateMemberRoleRequest(FabricGateModel):
     """Request model to update a member's role."""
 
     role: MemberRole = Field(...)

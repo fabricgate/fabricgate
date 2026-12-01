@@ -193,9 +193,9 @@ def _default_namespace_from_scopes(scopes: list[str]) -> str | None:
 
 def _quota_warning_message(response: QuotaResponse) -> str | None:
     if response.storage.used_percent >= 80:
-        return "上限に近づいています"
+        return "Approaching quota limit"
     if response.designs.limit > 0 and (response.designs.used / response.designs.limit * 100) >= 80:
-        return "上限に近づいています"
+        return "Approaching quota limit"
     return None
 
 

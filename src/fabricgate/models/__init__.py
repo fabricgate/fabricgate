@@ -1,6 +1,7 @@
 """Pydantic shared models — public re-exports."""
 
 from fabricgate.models.api.errors import *  # noqa: F403
+from fabricgate.models.api.members import *  # noqa: F403
 from fabricgate.models.api.requests import *  # noqa: F403
 from fabricgate.models.api.responses import *  # noqa: F403
 from fabricgate.models.board_db import *  # noqa: F403

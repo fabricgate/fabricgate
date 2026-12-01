@@ -618,7 +618,7 @@ def test_push_text_output(monkeypatch, tmp_path) -> None:
 def test_push_warning_output(monkeypatch, tmp_path) -> None:
     def _fake_push(*_args, **_kwargs):
         payload = _PUSH_RESULT.model_dump()
-        payload["quota_warning"] = "上限に近づいています"
+        payload["quota_warning"] = "Approaching quota limit"
         return PushResult(**payload)
 
     monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", _fake_push)
@@ -626,7 +626,7 @@ def test_push_warning_output(monkeypatch, tmp_path) -> None:
     result = runner.invoke(main, ["push", str(tmp_path)])
     assert result.exit_code == 0
     assert "⚠" in result.stderr
-    assert "上限に近づいています" in result.stderr
+    assert "Approaching quota limit" in result.stderr
 
 
 def test_push_json_output(monkeypatch, tmp_path) -> None:
@@ -1483,7 +1483,7 @@ def test_quota_warning_output(monkeypatch) -> None:
     result = runner.invoke(main, ["quota", "--namespace", "alice"])
     assert result.exit_code == 0
     assert "⚠" in result.output
-    assert "上限に近づいています" in result.output
+    assert "Approaching quota limit" in result.output
 
 
 def test_quota_json_output(monkeypatch) -> None:
