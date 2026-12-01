@@ -2681,7 +2681,10 @@ class TestBoardDbSchema:
             "    virtual: true\n"
             "    # category intentionally omitted\n"
         )
-        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
+        with pytest.raises(
+            ValueError,
+            match=f"^{re.escape(str(bad_yaml))}: (?s:.*)Boards with virtual=True must specify category",
+        ):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_generic_with_boardpart_raises(self, tmp_path):
@@ -2699,7 +2702,10 @@ class TestBoardDbSchema:
             "    category: generic\n"
             "    boardpart: 'xilinx.com:zcu104:part0:1.1'\n"
         )
-        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
+        with pytest.raises(
+            ValueError,
+            match=f"^{re.escape(str(bad_yaml))}: (?s:.*)Boards with category='generic' cannot set boardpart",
+        ):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_pico_ice_no_boardpart(self):
@@ -2727,8 +2733,33 @@ class TestBoardDbSchema:
             "    display_name: ZCU104 B\n"
             "    device_family: xczu7ev\n"
         )
-        with pytest.raises(ValueError, match=f"^{re.escape(str(dup_yaml))}: (?s:.*)重複"):
+        with pytest.raises(
+            ValueError,
+            match=f"^{re.escape(str(dup_yaml))}: (?s:.*)Duplicate board_id 'zcu104' in the same file",
+        ):
             BoardDb.load(official_path=dup_yaml, custom_path=tmp_path / "nope.yaml")
+
+    def test_duplicate_boardpart_in_init_raises_english_error(self):
+        """BOARDPART_UNIQUE in BoardDb.__init__ raises an English ValueError."""
+        from fabricgate.models.board_db import BoardDb, BoardEntry
+
+        b1 = BoardEntry(
+            board_id="board-a",
+            display_name="A",
+            device_family="xczu7ev",
+            boardpart="xilinx.com:zcu104:part0:1.1",
+        )
+        b2 = BoardEntry(
+            board_id="board-b",
+            display_name="B",
+            device_family="xczu7ev",
+            boardpart="xilinx.com:zcu104:part0:1.1",
+        )
+        with pytest.raises(
+            ValueError,
+            match=re.escape("Duplicate boardpart 'xilinx.com:zcu104:part0:1.1' in Board DB"),
+        ):
+            BoardDb(boards=[b1, b2])
 
     @pytest.mark.parametrize("where", ["across-files", "in-custom"])
     def test_boardpart_unique_error_names_the_files(self, tmp_path, where: str):
@@ -2753,8 +2784,8 @@ class TestBoardDbSchema:
         first, other = ("zcu104-alt", "zcu104-alt2") if where == "in-custom" else ("zcu104", "zcu104-alt")
         first_file = custom if where == "in-custom" else official
         assert str(caught.value) == (
-            f"{custom}: board '{other}' の boardpart 'xilinx.com:zcu104:part0:1.1' が"
-            f" {first_file} の board '{first}' と重複しています"
+            f"{custom}: board '{other}' has duplicate boardpart 'xilinx.com:zcu104:part0:1.1'"
+            f" (already defined by board '{first}' in {first_file})"
         )
 
     def test_custom_board_overriding_an_official_one_may_keep_its_boardpart(self, tmp_path):
@@ -2859,7 +2890,8 @@ class TestBoardDbSchema:
             )
             bundled = importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml"
             reason = (
-                f"{custom}: board 'my-board' の boardpart 'xilinx.com:zcu104:part0:1.1' が {bundled} の board 'zcu104'"
+                f"{custom}: board 'my-board' has duplicate boardpart 'xilinx.com:zcu104:part0:1.1'"
+                f" (already defined by board 'zcu104' in {bundled})"
             )
         else:  # BOARDPART_UNIQUE within custom.yaml
             custom.write_text(
@@ -2867,7 +2899,10 @@ class TestBoardDbSchema:
                 "  - {board_id: mine-a, display_name: A, device_family: xczu7ev, boardpart: 'x.com:b:p:1'}\n"
                 "  - {board_id: mine-b, display_name: B, device_family: xczu7ev, boardpart: 'x.com:b:p:1'}\n"
             )
-            reason = f"{custom}: board 'mine-b' の boardpart 'x.com:b:p:1' が {custom} の board 'mine-a'"
+            reason = (
+                f"{custom}: board 'mine-b' has duplicate boardpart 'x.com:b:p:1'"
+                f" (already defined by board 'mine-a' in {custom})"
+            )
         monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "nope.yaml")
         monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
         with caplog.at_level(logging.WARNING):
@@ -3173,3 +3208,113 @@ def test_yaml_nested_too_deeply_is_a_yaml_error(parse) -> None:
         parse("x: " + "[" * deep + "]" * deep)
     assert exc_info.value.__cause__ is None
     assert exc_info.value.__context__ is None
+
+
+class TestMemberModels:
+    """Member API models align with FabricGateModel / ApiResponseModel and are re-exported."""
+
+    def test_exported_from_fabricgate_models(self) -> None:
+        import fabricgate.models as models
+        from fabricgate.models.api.members import (
+            AddMemberRequest,
+            MemberRole,
+            NamespaceMemberResponse,
+            NamespaceMembersListResponse,
+            UpdateMemberRoleRequest,
+        )
+
+        assert models.MemberRole is MemberRole
+        assert models.AddMemberRequest is AddMemberRequest
+        assert models.UpdateMemberRoleRequest is UpdateMemberRoleRequest
+        assert models.NamespaceMemberResponse is NamespaceMemberResponse
+        assert models.NamespaceMembersListResponse is NamespaceMembersListResponse
+
+    def test_request_models_forbid_extra_and_enforce_strict(self) -> None:
+        from fabricgate.models import AddMemberRequest, MemberRole, UpdateMemberRoleRequest
+
+        req = AddMemberRequest(username="alice", role=MemberRole.WRITE)
+        assert req.username == "alice"
+        assert req.role is MemberRole.WRITE
+
+        req_from_json = AddMemberRequest.model_validate_json('{"username": "alice", "role": "admin"}')
+        assert req_from_json.role is MemberRole.ADMIN
+
+        upd = UpdateMemberRoleRequest(role=MemberRole.READ)
+        assert upd.role is MemberRole.READ
+
+        # extra="forbid"
+        with pytest.raises(ValidationError):
+            AddMemberRequest.model_validate({"username": "alice", "role": MemberRole.WRITE, "extra": 1})
+        with pytest.raises(ValidationError):
+            UpdateMemberRoleRequest.model_validate({"role": MemberRole.READ, "extra": 1})
+
+        # strict=True
+        with pytest.raises(ValidationError):
+            AddMemberRequest.model_validate({"username": 123, "role": MemberRole.WRITE})
+        with pytest.raises(ValidationError):
+            UpdateMemberRoleRequest.model_validate({"role": "read"})
+
+    def test_response_models_ignore_extra_and_enforce_strict(self) -> None:
+        from types import SimpleNamespace
+
+        from fabricgate.models import MemberRole, NamespaceMemberResponse, NamespaceMembersListResponse
+
+        now = datetime(2026, 1, 1, tzinfo=UTC)
+
+        # extra="ignore" on both response models
+        member = NamespaceMemberResponse.model_validate(
+            {
+                "user_id": 1,
+                "username": "alice",
+                "github_login": "alice-gh",
+                "role": MemberRole.OWNER,
+                "joined_at": now,
+                "x_future_field": "ignored",
+            }
+        )
+        assert member.user_id == 1
+        assert member.role is MemberRole.OWNER
+        assert not hasattr(member, "x_future_field")
+
+        listing = NamespaceMembersListResponse.model_validate(
+            {
+                "members": [member.model_dump()],
+                "total": 1,
+                "x_future_top": True,
+            }
+        )
+        assert listing.total == 1
+        assert len(listing.members) == 1
+        assert not hasattr(listing, "x_future_top")
+
+        # from_attributes=True preserved on NamespaceMemberResponse
+        orm_obj = SimpleNamespace(
+            user_id=2,
+            username="bob",
+            github_login=None,
+            role=MemberRole.READ,
+            joined_at=now,
+        )
+        from_orm = NamespaceMemberResponse.model_validate(orm_obj)
+        assert from_orm.username == "bob"
+        assert from_orm.role is MemberRole.READ
+
+        # JSON wire parsing works with strict=True
+        from_json = NamespaceMembersListResponse.model_validate_json(
+            '{"members": [{"user_id": 1, "username": "alice", "role": "owner",'
+            ' "joined_at": "2026-01-01T00:00:00Z", "extra": 1}], "total": 1, "extra_top": 2}'
+        )
+        assert from_json.members[0].role is MemberRole.OWNER
+
+        # strict=True disallows coercion
+        with pytest.raises(ValidationError):
+            NamespaceMemberResponse.model_validate(
+                {
+                    "user_id": "1",
+                    "username": "alice",
+                    "role": MemberRole.OWNER,
+                    "joined_at": now,
+                }
+            )
+        with pytest.raises(ValidationError):
+            NamespaceMembersListResponse.model_validate({"members": [], "total": "0"})

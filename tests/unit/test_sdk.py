@@ -1133,7 +1133,7 @@ def test_push_publishes_version(monkeypatch: pytest.MonkeyPatch, tmp_path: Path)
     assert result.name == "test-ns/blink"
     assert result.version == "1.0.0"
     assert "xc7z020/pynq" in result.platforms
-    assert result.quota_warning == "上限に近づいています"
+    assert result.quota_warning == "Approaching quota limit"
 
 
 def test_push_uploads_artifacts_directly_and_publishes_metadata_only(

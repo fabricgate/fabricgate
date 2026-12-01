@@ -66,12 +66,12 @@ class BoardEntry(FabricGateModel):
 
     @model_validator(mode="after")
     def _validate_virtual_rules(self) -> BoardEntry:
-        # VIRTUAL_CATEGORY_REQUIRED: virtual=True には category が必須
+        # VIRTUAL_CATEGORY_REQUIRED: virtual=True requires category
         if self.virtual and self.category is None:
-            raise ValueError("virtual=True のボードには category (generic|custom) が必須です")
-        # GENERIC_NO_BOARDPART: generic カテゴリに boardpart は不可
+            raise ValueError("Boards with virtual=True must specify category ('generic' or 'custom')")
+        # GENERIC_NO_BOARDPART: generic category must not set boardpart
         if self.category == "generic" and self.boardpart is not None:
-            raise ValueError("category=generic のボードに boardpart を設定できません")
+            raise ValueError("Boards with category='generic' cannot set boardpart")
         return self
 
 
@@ -93,11 +93,11 @@ class BoardDbFile(BaseModel):
 
     @model_validator(mode="after")
     def _validate_duplicate_board_ids(self) -> BoardDbFile:
-        # DUPLICATE_BOARD_ID: 同一ファイル内で board_id の重複を禁止
+        # DUPLICATE_BOARD_ID: disallow duplicate board_id within the same file
         seen: set[str] = set()
         for board in self.boards:
             if board.board_id in seen:
-                raise ValueError(f"board_id '{board.board_id}' が同一ファイル内で重複しています")
+                raise ValueError(f"Duplicate board_id '{board.board_id}' in the same file")
             seen.add(board.board_id)
         return self
 
@@ -158,12 +158,12 @@ class BoardDb:
     """
 
     def __init__(self, boards: list[BoardEntry]) -> None:
-        # BOARDPART_UNIQUE: 全体で boardpart の重複を禁止 (load() は先に、ファイル名つきで同じ検査をする)
+        # BOARDPART_UNIQUE: disallow duplicate boardpart across the Board DB (load() checks earlier with file paths)
         seen_boardparts: set[str] = set()
         for board in boards:
             if board.boardpart is not None:
                 if board.boardpart in seen_boardparts:
-                    raise ValueError(f"boardpart '{board.boardpart}' が Board DB 全体で重複しています")
+                    raise ValueError(f"Duplicate boardpart '{board.boardpart}' in Board DB")
                 seen_boardparts.add(board.boardpart)
         self._boards = boards
 
@@ -215,8 +215,8 @@ class BoardDb:
                 if board.boardpart in seen:
                     first_path, first = seen[board.boardpart]
                     raise ValueError(
-                        f"{path}: board '{board.board_id}' の boardpart '{board.boardpart}' が"
-                        f" {first_path} の board '{first.board_id}' と重複しています"
+                        f"{path}: board '{board.board_id}' has duplicate boardpart '{board.boardpart}'"
+                        f" (already defined by board '{first.board_id}' in {first_path})"
                     )
                 seen[board.boardpart] = (path, board)
         return cls(boards=custom_boards + official_boards)
