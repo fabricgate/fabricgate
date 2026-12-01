@@ -27,9 +27,10 @@ dependencies = [
   "cryptography>=50.0.0",          # security: GHSA-537c-gmf6-5ccf, PYSEC-2026-3552
   "defusedxml>=0.7",
   "email-validator>=2.2",
-  "httpx2>=2.12",                  # security: GHSA-8xx6-hgc6-gc2m, GHSA-pf96-p4fj-6566, GHSA-h4x7-gw46-3wm6, GHSA-7mj9-2mp8-4m2p, GHSA-f2fp-rgf2-35cp
+  "httpx2>=2.16.2",                # security: GHSA-8xx6-hgc6-gc2m, GHSA-pf96-p4fj-6566, GHSA-h4x7-gw46-3wm6, GHSA-7mj9-2mp8-4m2p, GHSA-f2fp-rgf2-35cp
   # The response deadline wraps httpcore2's network backend through private attributes of httpx2 and httpcore2.
-  # Tested on 2.16.2 and 2.17.0; widen only after tests/unit/test_registry_client.py passes on the new version.
+  # CI runs the tests on the locked version and on the newest this range allows (ci.yaml, job test-newest), so a
+  # pull request that widens it runs tests/unit/test_registry_client.py on the new version; widen only when it passes.
   # httpx2 requires the httpcore2 of its own version, so this limits httpx2 to the same range.
   "httpcore2>=2.16.2,<2.18",
   "keyring>=25.0",

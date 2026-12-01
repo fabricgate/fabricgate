@@ -52,6 +52,18 @@ jobs:
       - run: uv sync --frozen
       - run: uv run pytest -q --cov=fabricgate --cov-report=term-missing
 
+  test-newest:
+    name: Test (newest httpx2 / httpcore2 allowed)
+    # The response deadline relies on private attributes of httpx2 and httpcore2, so besides the locked version run
+    # the tests on the newest one pyproject.toml allows. The lock is upgraded on the runner only.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - run: uv sync --upgrade-package httpx2 --upgrade-package httpcore2
+      - run: uv pip list | grep -E '^httpx2 |^httpcore2 '
+      - run: uv run --frozen pytest -q
+
   build:
     name: Build & boundary check
     runs-on: ubuntu-latest
@@ -86,7 +98,7 @@ jobs:
   ci-success:
     name: CI Success
     if: always()
-    needs: [check, test, build, audit]
+    needs: [check, test, test-newest, build, audit]
     runs-on: ubuntu-latest
     steps:
       - run: |
