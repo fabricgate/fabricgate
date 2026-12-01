@@ -67,8 +67,20 @@ Parent: [registry-api.md](./registry-api.md)
 | `platform:{board_id}/{runtime}:manifest` | その platform の Platform Manifest | platform ごとに必須 |
 | `platform:{board_id}/{runtime}:artifact:{filename}` | manifest が参照するアーティファクト本体 | アーティファクトごと |
 | `platform:{board_id}/{runtime}:artifact-url:{filename}` | アーティファクトの取得元 `https` URL（text part、UTF-8、前後空白は trim） | `push --artifact-url` 指定分 |
+| `platform:{board_id}/{runtime}:attestation:{bundle}` | その platform の manifest に署名した cosign bundle（inline で送る。サーバは `artifacts/{bundle}` で配信） | 任意（manifest に `attestation` があり bundle ファイルがあるとき `fabricgate push` が送る） |
 
-`{board_id}/{runtime}` は `PlatformId`、`{filename}` は manifest の `artifacts[].file`。分類規則: `index` / `readme` は完全一致、manifest は `platform:` で始まり `:manifest` で終わる、artifact は `platform:` で始まり `:artifact:` を含む、artifact-url は `platform:` で始まり `:artifact-url:` を含む。それ以外は `unknown`（無視される）。
+`{board_id}/{runtime}` は `PlatformId`、`{filename}` は manifest の `artifacts[].file`、`{bundle}` は manifest の `attestation.bundle`（[platform-manifest-schema.md](./platform-manifest-schema.md) §7.5）。
+
+分類規則: `index` / `readme` は完全一致。`platform:` で始まるパートは、`platform:{board_id}/{runtime}:` の**直後の kind** で分類する（`PlatformId` は `:` を含まないので、kind は `:` で区切った 3 つ目の要素）:
+
+- platform ID の後ろが `manifest` だけ → manifest
+- `artifact:` に続く残り全体が `{filename}` → artifact
+- `artifact-url:` に続く残り全体が `{filename}` → artifact-url
+- `attestation:` に続く残り全体が `{bundle}` → attestation
+
+kind より後ろ（ファイル名の部分）は分類に使わず、名前の末尾（`:manifest`）や部分文字列（`:artifact:`）でも判定しない。たとえば `platform:{board_id}/{runtime}:artifact:manifest` は `manifest` という名前のアーティファクトであり、manifest ではない。ファイル名の部分が `:artifact:` などを含んでいても kind は変わらない（`fabricgate` クライアントは `:` を含むファイル名を送らない。§10.3）。どれにも当たらないパートは `unknown`（無視される）。
+
+Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方は上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push` はこのエンドポイントを使わない。
 
 同一 `{filename}` について `artifact:` と `artifact-url:` を**両方送ってはならない（MUST NOT）**（サーバは `400 INVALID_REQUEST`）。
 URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest 内で file ごとに upload / URL を混在させてよい
