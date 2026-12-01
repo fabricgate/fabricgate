@@ -766,7 +766,7 @@ From Python, `fabricgate.client.delete_credentials(registry)` does the same and 
 |------|-----------|
 | 0 | Success, also when no credentials were saved for the registry |
 | 3 | `credentials.json` is damaged and no keychain entry was removed (fix or delete the file) |
-| 4 | `credentials.json` cannot be read and no keychain entry was removed; it cannot be rewritten; or the OS keychain did not remove its entry |
+| 4 | `credentials.json` cannot be read and no keychain entry was removed; it cannot be rewritten; or the OS keychain did not remove its entry or is locked |
 
 ---
 

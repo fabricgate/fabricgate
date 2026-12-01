@@ -444,18 +444,19 @@ def test_logout_reports_a_credentials_file_it_cannot_update(
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
-def test_logout_reports_a_keychain_entry_it_could_not_remove(monkeypatch, credential_store) -> None:
-    """#235: a locked keychain must not turn into "No saved credentials" with the token still there."""
+@pytest.mark.parametrize("failing", ["delete_password", "get_password"])
+def test_logout_reports_a_keychain_entry_it_could_not_remove(monkeypatch, credential_store, failing: str) -> None:
+    """#235: a delete that fails, or a locked keychain, must not turn into "No saved credentials"."""
     import keyring
-    from keyring.errors import PasswordDeleteError
+    from keyring.errors import KeyringLocked, PasswordDeleteError
 
     keychain, _cred_file = credential_store
     keychain["https://r.example.com/api/v1"] = "saved"
 
-    def _locked(_svc, _user):
-        raise PasswordDeleteError("locked")
+    def _fail(_svc, _user):
+        raise (PasswordDeleteError if failing == "delete_password" else KeyringLocked)("locked")
 
-    monkeypatch.setattr(keyring, "delete_password", _locked)
+    monkeypatch.setattr(keyring, failing, _fail)
     result = CliRunner().invoke(main, ["--registry", "https://r.example.com/api/v1", "logout"])
 
     assert result.exit_code == 4

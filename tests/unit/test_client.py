@@ -120,6 +120,7 @@ def file_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth_module, "_try_keyring_load", lambda _registry: None)
     monkeypatch.setattr(auth_module, "_try_keyring_save", lambda _cred: False)
     monkeypatch.setattr(auth_module, "_try_keyring_delete", lambda _registry: False)
+    monkeypatch.setattr(auth_module, "_keyring_has", lambda _registry: False)
 
 
 # ============================================================================
@@ -430,6 +431,36 @@ class TestAuth:
         with pytest.raises(OSError, match="keychain"):
             delete_credentials("https://r.example.com", p)
         assert json.loads(p.read_text()) == {}
+
+    def test_locked_keychain_is_raised(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """#235: a keychain that cannot be read may still hold the login, so it is not "nothing saved"."""
+        import keyring as _keyring_module
+        from keyring.errors import KeyringLocked
+
+        def _locked(_svc: str, _user: str) -> None:
+            raise KeyringLocked("unlock prompt dismissed")
+
+        monkeypatch.setattr(_keyring_module, "get_password", _locked)
+        monkeypatch.setattr(_keyring_module, "delete_password", _locked)
+        p = tmp_path / "creds.json"
+        p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
+
+        with pytest.raises(OSError, match="locked"):
+            delete_credentials("https://r.example.com", p)
+        assert json.loads(p.read_text()) == {}
+
+    def test_locked_keychain_does_not_fail_a_keychain_login(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Removing the trailing-"/" entry after a keychain save stays best effort."""
+        import fabricgate.client.auth as auth_module
+
+        def _locked(_registry: str) -> bool:
+            raise OSError("the OS keychain is locked")
+
+        monkeypatch.setattr(auth_module, "_try_keyring_save", lambda _cred: True)
+        monkeypatch.setattr(auth_module, "_keyring_has", _locked)
+        assert save_credentials(self._cred(), tmp_path / "creds.json") == "keyring"
 
     @pytest.mark.parametrize("backend", ["null", "fail"])
     def test_keyring_backend_that_stores_nothing_reports_no_keychain_delete(
