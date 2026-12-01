@@ -2688,6 +2688,81 @@ def test_an_upload_header_that_is_not_ascii_is_refused_without_quoting_it(header
     assert str(exc_info.value) == "Refusing to upload a.bit: the registry handed out a header that is not ASCII."
 
 
+@pytest.mark.parametrize(
+    "url",
+    [
+        # httpx2's InvalidURL quotes the port, here the secret.
+        f"https://storage.example.com:{_SECRET}/a.bit?X-Amz-Signature={_SECRET}",
+        f"https://storage.example.com/a.bit\x00?X-Amz-Signature={_SECRET}",
+        f"https://1.2.3.999/a.bit?X-Amz-Signature={_SECRET}",
+        f"https://storage.example.com/a.bit?X-Amz-Signature={_SECRET}" + "x" * 70_000,
+        # JSON can carry one (\ud800), and the ticket comes from JSON.
+        f"https://storage.example.com/a.bit\ud800?X-Amz-Signature={_SECRET}",
+    ],
+    ids=["port", "control-character", "ipv4", "too-long", "lone-surrogate"],
+)
+def test_an_upload_url_that_is_not_valid_is_refused_without_quoting_it(
+    monkeypatch: pytest.MonkeyPatch, url: str
+) -> None:
+    def _fail(*_args: object, **_kwargs: object) -> httpx2.Response:
+        raise AssertionError("must not PUT")
+
+    _patch_put(monkeypatch, _fail)
+    with pytest.raises((RegistryError, httpx2.InvalidURL, UnicodeError)) as exc_info:
+        _make_client(_transport(200, {})).upload_artifact(_upload_ticket(url), b"data")
+    _assert_refused_as_not_valid(exc_info.value)
+
+
+def test_an_upload_host_idna_cannot_encode_is_refused_without_quoting_it() -> None:
+    """Through the real storage client: an empty label fails in getaddrinfo, as a UnicodeError, before any lookup."""
+    ticket = _upload_ticket(f"https://storage..example.com/a.bit?X-Amz-Signature={_SECRET}")
+    with pytest.raises((RegistryError, UnicodeError)) as exc_info:
+        _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
+    _assert_refused_as_not_valid(exc_info.value)
+
+
+def _assert_refused_as_not_valid(exc: BaseException) -> None:
+    _assert_secret_absent(exc, "X-Amz-Signature")
+    assert isinstance(exc, NetworkError)
+    assert str(exc) == "Refusing to upload design.bit: the registry handed out a URL that is not valid."
+    assert exc.__cause__ is None
+    assert exc.__context__ is None
+
+
+@pytest.mark.parametrize(
+    ("body", "code"),
+    [
+        (
+            '<?xml version="1.0" encoding="UTF-8"?>\n<Error><Code>SignatureDoesNotMatch</Code>'
+            "<Message>The request signature we calculated does not match the signature you provided.</Message>"
+            f"<AWSAccessKeyId>{_SECRET}</AWSAccessKeyId><StringToSign>AWS4-HMAC-SHA256\n{_SECRET}</StringToSign>"
+            f"<SignatureProvided>{_SECRET}</SignatureProvided></Error>",
+            "SignatureDoesNotMatch",
+        ),
+        (f"<html><body>Forbidden {_SECRET}</body></html>", ""),
+        (f"<Error><Code>Access Denied</Code><Message>{_SECRET}</Message></Error>", ""),
+        (f"<Error><Code><![CDATA[{_SECRET}]]></Code></Error>", ""),
+        ("<Error><Code>" + "A" * 65 + "</Code></Error>", ""),
+        ("", ""),
+    ],
+    ids=["s3", "not-xml", "code-with-space", "code-with-markup", "code-too-long", "empty"],
+)
+def test_a_storage_error_is_reported_by_its_status_and_plain_code_alone(
+    monkeypatch: pytest.MonkeyPatch, body: str, code: str
+) -> None:
+    """The body is never quoted: an S3 SignatureDoesNotMatch carries the access key ID and the string signed."""
+    _patch_put(
+        monkeypatch,
+        lambda url, **_kw: httpx2.Response(403, content=body.encode(), request=httpx2.Request("PUT", url)),
+    )
+    with pytest.raises(NetworkError) as exc_info:
+        _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
+    _assert_secret_absent(exc_info.value, "AWSAccessKeyId", "StringToSign", "Message>", "Forbidden")
+    assert str(exc_info.value) == "Upload of design.bit failed with 403" + (f": {code}" if code else "")
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
 def test_pull_with_a_stored_token_that_is_not_ascii_sends_none(
     monkeypatch: pytest.MonkeyPatch, tmp_path, caplog: pytest.LogCaptureFixture
 ) -> None:
