@@ -685,7 +685,7 @@ requires-dist = [
     { name = "defusedxml", specifier = ">=0.7" },
     { name = "email-validator", specifier = ">=2.2" },
     { name = "httpcore2", specifier = ">=2.16.2,<2.18" },
-    { name = "httpx2", specifier = ">=2.12" },
+    { name = "httpx2", specifier = ">=2.16.2" },
     { name = "keyring", specifier = ">=25.0" },
     { name = "pydantic", specifier = ">=2.8" },
     { name = "pydantic-settings", specifier = ">=2.14.2" },
