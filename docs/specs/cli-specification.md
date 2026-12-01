@@ -165,7 +165,7 @@ Multiple platforms available (zcu104/pynq, zcu104/linux-fpgamgr); specify --plat
 
 **Deprecated バージョン指定時の警告:**
 
-取得は止めない。警告は取得が終わった後、`Saved to` の前に stderr に 1 行で出す(後継があれば `Use <successor> instead.`、非推奨メッセージがあればその後に続ける):
+取得は止めない。警告は取得が終わった後、`Saved to` の前に stderr に 1 行で出す(後継があれば `Use <successor> instead.`、非推奨メッセージがあればその後に続ける)。API の `successor` は同じ design の後継バージョン(`X.Y.Z`)なので、`<successor>` には design 名と後継バージョンから組んだ design-ref(`ns/design:X.Y.Z`)を出し、そのまま次の `pull` に渡せるようにする。`successor` がバージョンの形でなければ、受け取った値をそのまま出す。`--json` では `deprecated_warning` に同じ文字列が入る:
 
 ```
 $ fabricgate pull community/fft-accel:1.0.0 --platform zcu104/pynq
