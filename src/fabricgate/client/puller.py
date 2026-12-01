@@ -231,7 +231,7 @@ def _fetch_manifest(
     prefix = f"{kind} " if kind else ""
     ref = f"{namespace}/{design}:{version}"
     manifest_bytes = client.get_platform_manifest_bytes(namespace, design, version, board, runtime)
-    manifest = parse_platform_manifest(manifest_bytes.decode("utf-8"))
+    manifest = parse_platform_manifest(manifest_bytes.decode("utf-8"), published=True)
     if check_ref and (str(manifest.design_ref) != ref or manifest.runtime != runtime):
         raise IntegrityError(
             f"{prefix}manifest {ref} is for {manifest.design_ref} ({manifest.runtime}), expected {ref} ({runtime})"

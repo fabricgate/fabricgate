@@ -234,6 +234,7 @@
         "device_family": {
           "anyOf": [
             {
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
               "type": "string"
             },
             {
@@ -414,6 +415,7 @@
         "device_family": {
           "anyOf": [
             {
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
               "type": "string"
             },
             {
@@ -593,6 +595,7 @@
         "device_family": {
           "anyOf": [
             {
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
               "type": "string"
             },
             {
@@ -761,6 +764,7 @@
         "device_family": {
           "anyOf": [
             {
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
               "type": "string"
             },
             {

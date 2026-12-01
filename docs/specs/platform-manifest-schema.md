@@ -37,7 +37,7 @@ All Platform Manifests share this outer structure:
 schema: fabricgate-platform/v1
 runtime: <runtime-id>          # Which runtime this manifest targets
 board: <board_id>              # Board DB canonical ID (e.g., "zcu104", "generic-xczu7ev")
-device_family: <string>        # Derived from Board DB (e.g., "xczu7ev"). Informational.
+device_family: <string>        # Derived from Board DB (e.g., "xczu7ev"). Informational. Board ID form (§2.10)
 design_ref: <namespace>/<design>:<version>  # Back-reference to parent Design Index
 
 # Runtime-specific content follows (varies by runtime)
@@ -277,6 +277,13 @@ bitstream のコンテナ形式に**型次元（enum フィールド）は存在
 | Intel | `programmer` | `.rbf` | Quartus Programmer / openFPGALoader 等 |
 | Versal | —（将来） | `.pdi` | 対応時に allowlist 更新（契約変更なし） |
 | Alveo（XRT） | —（対象外） | `.xclbin` | ADR-010 により対象外 |
+
+### 2.10 `device_family` (optional)
+
+デバイスファミリの名前（`xczu7ev`、`xc7z020`、`gw1n-9c`、`ice40up5k` など。決め方は board-db-schema.md §3.2）。情報用で、省略してよい。
+
+- 形式は board ID と同じ `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`（小文字英数字とハイフン。先頭と末尾はハイフン不可）。`fabricgate push` が `custom-*` の昇格先にする `generic-{device_family}` を board ID にするため。合わない manifest はスキーマ違反で、`push` と `build` は exit 3 で断る。`pull` と `verify` はこの値を使わないので形式を確かめない（形式を確かめる前に publish された版も取得・検証できる）。
+- Board DB のどのボードの `device_family` にも無い値は受け付ける。Board DB に無いデバイスの `custom-*` ボードがあるため。綴りの誤りかもしれないので、`fabricgate push` は警告を出してそのまま送る。Board DB（`custom.yaml` を含む）が読めないときは確かめない。
 
 ---
 
@@ -717,6 +724,8 @@ tool_requirements:
 | `schema`, if present, must be `fabricgate-platform/v1` (omitted → `fabricgate-platform/v1`) | Error |
 | `runtime` must be a known runtime identifier | Error (strict) / Warning (permissive) |
 | `board` must be non-empty, match Board DB canonical ID format (`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`) | Error |
+| `device_family`, if present, must match the same format as `board` (§2.10; not checked by `pull` / `verify`) | Error |
+| `device_family` is not the `device_family` of any board in the Board DB (§2.10, `fabricgate push`) | Warning |
 | `design_ref` must match `namespace/design:version` format | Error |
 | `artifacts.bitstream` must be present | Error |
 | `artifacts.bitstream.sha256` must be valid 64-hex | Error |

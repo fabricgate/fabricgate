@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+import yaml
 from click.testing import CliRunner
 
 from fabricgate.cli.main import main
@@ -1051,7 +1053,7 @@ def test_detect_platform_info_no_manifest(monkeypatch, tmp_path) -> None:
 
 
 def test_detect_platform_info_invalid_manifest(monkeypatch, tmp_path) -> None:
-    """manifest.yaml の pydantic parse 失敗時に device_family=None の _PlatformInfo を返す (lines 59-60)。"""
+    """manifest.yaml の pydantic parse 失敗時は何も返さず、エラーは SDK の push に報告させる (#243)。"""
     from fabricgate.cli.commands.push import _detect_platforms
 
     entry = type("Entry", (), {"platform": "xczu7ev/pynq"})()
@@ -1063,8 +1065,7 @@ def test_detect_platform_info_invalid_manifest(monkeypatch, tmp_path) -> None:
     (manifest_dir / "manifest.yaml").write_text(
         "schema: fabricgate-platform/v1\nruntime: unknown-runtime\nboard: zcu104\n"
     )
-    (result,) = _detect_platforms(tmp_path)
-    assert result.device_family is None
+    assert _detect_platforms(tmp_path) == []
 
 
 def test_detect_platform_info_valid_manifest(monkeypatch, tmp_path) -> None:
@@ -4497,6 +4498,39 @@ def test_push_reports_a_broken_project_with_exit_3(tmp_path, index: bytes, manif
     result = CliRunner().invoke(main, ["push", str(tmp_path)], env=_CLOSED)
     assert result.exit_code == 3, result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+@pytest.mark.parametrize("args", [[], ["--yes"]], ids=["plain", "yes"])
+def test_push_refuses_a_device_family_not_in_board_id_form(tmp_path, args: list[str]) -> None:
+    """#243: exit 3 naming device_family, before anything is sent.
+
+    With --yes, the promotion target would come from the board ID (generic-xczu7ev), so the
+    manifest's own error must not be replaced by a promotion message.
+    """
+    board = "custom-xczu7ev-ffvc1156"
+    platform_dir = tmp_path / board / "pynq"
+    platform_dir.mkdir(parents=True)
+    artifacts = {}
+    for kind, name in (("bitstream", "design.bit"), ("hwh", "design.hwh")):
+        (platform_dir / name).write_bytes(name.encode())
+        artifacts[kind] = {"file": name, "sha256": hashlib.sha256(name.encode()).hexdigest()}
+    manifest = {
+        "runtime": "pynq",
+        "board": board,
+        "device_family": "XCZU7EV",
+        "design_ref": "ns/x:1.0.0",
+        "design_portability": "axi-only",
+        "artifacts": artifacts,
+    }
+    (platform_dir / "manifest.yaml").write_text(yaml.safe_dump(manifest))
+    (tmp_path / "fabricgate-index.yaml").write_text(_INDEX.replace("zcu104/pynq", f"{board}/pynq"))
+
+    result = CliRunner().invoke(main, ["push", str(tmp_path), *args], env=_CLOSED)
+
+    assert result.exit_code == 3, result.output
+    assert "Invalid platform manifest" in result.stderr
+    assert "device_family" in result.stderr
+    assert "--yes" not in result.stderr  # not "--yes requires axi-only design" (exit 1)
 
 
 def test_config_that_is_not_utf8_is_invalid_configuration(monkeypatch, tmp_path) -> None:

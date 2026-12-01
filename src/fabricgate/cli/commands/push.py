@@ -60,7 +60,8 @@ def _detect_platforms(directory: Path) -> list[_PlatformInfo]:
             try:
                 manifest = parse_platform_manifest(manifest_path.read_text(encoding="utf-8"))
             except (OSError, ValueError, yaml.YAMLError):
-                pass
+                # No promotion from the board ID alone: --yes would report that instead of the manifest's error.
+                return []
             else:
                 info.device_family = getattr(manifest, "device_family", None)
                 info.design_portability = getattr(manifest, "design_portability", None)
@@ -191,7 +192,7 @@ def push_cmd(
         (family,) = families
         targets = [f"generic-{family}/{info.runtime}" for info in custom]
         existing = {f"{info.board_id}/{info.runtime}" for info in infos if not info.board_id.startswith("custom-")}
-        # The SDK refuses such a board override, so it is not offered (a manifest's device_family is unchecked).
+        # The SDK refuses such a board override, so it is not offered (a custom-* board ID can give "a-").
         if not _is_board_id(f"generic-{family}"):
             if auto_yes:
                 click.echo(sanitize(f"--yes cannot promote: generic-{family} is not a valid board ID"), err=True)
