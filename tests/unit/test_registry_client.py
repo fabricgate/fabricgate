@@ -2713,8 +2713,14 @@ def test_an_upload_url_that_is_not_valid_is_refused_without_quoting_it(
     _assert_refused_as_not_valid(exc_info.value)
 
 
-def test_an_upload_host_idna_cannot_encode_is_refused_without_quoting_it() -> None:
-    """Through the real storage client: an empty label fails in getaddrinfo, as a UnicodeError, before any lookup."""
+def test_an_upload_host_idna_cannot_encode_is_refused_without_quoting_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real storage client: an empty label fails in getaddrinfo, as a UnicodeError, before any lookup.
+
+    No proxy: through one, the host is never looked up here, and the request would go out.
+    """
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
     ticket = _upload_ticket(f"https://storage..example.com/a.bit?X-Amz-Signature={_SECRET}")
     with pytest.raises((RegistryError, UnicodeError)) as exc_info:
         _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
