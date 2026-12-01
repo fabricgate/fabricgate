@@ -157,19 +157,18 @@ class TestErrorHandling:
         HTTP layer reject the Authorization header; the error must not echo the token."""
         import socket
 
-        secret = "fgk_SecretKeyMustNotLeak123"
         # A real listening socket: the header check happens in h11, which MockTransport bypasses.
         with socket.socket() as server:
             server.bind(("127.0.0.1", 0))
             server.listen(1)
             port = server.getsockname()[1]
-            with RegistryClient(base_url=f"http://127.0.0.1:{port}", token=secret + "\n", timeout=5) as client:
+            with RegistryClient(base_url=f"http://127.0.0.1:{port}", token=_SECRET + "\n", timeout=5) as client:
                 with pytest.raises(NetworkError) as exc_info:
                     client.search_designs()
-        assert secret not in str(exc_info.value)
+        _assert_secret_absent(exc_info.value)
         assert "whitespace" in str(exc_info.value)
         assert exc_info.value.__cause__ is None
-        assert exc_info.value.__suppress_context__
+        assert exc_info.value.__context__ is None  # h11's error quotes the token
 
     def test_missing_ssl_cert_file_raises_network_error(self, monkeypatch, tmp_path) -> None:
         """Building the SSL context fails with OSError before any request (#105)."""
@@ -181,6 +180,8 @@ class TestErrorHandling:
             RegistryClient(base_url="https://test/api/v1")
         assert "Network error" in str(exc_info.value)
         assert exc_info.value.kind == FailureKind.INFRA
+        assert exc_info.value.__cause__ is None
+        assert exc_info.value.__context__ is None
 
 
 # ---------------------------------------------------------------------------
@@ -2348,10 +2349,12 @@ def test_the_upload_waits_for_storage_within_the_deadline(
 _SECRET = "fgk_HEAD" + "x" * 24 + "TAIL9"
 
 
-def _assert_secret_absent(exc: BaseException) -> None:
-    """Neither end of _SECRET is in *exc*'s text or traceback, nor in a cause or context it chains or their attributes.
+def _assert_secret_absent(exc: BaseException, *also: str) -> None:
+    """Neither end of _SECRET, nor any of *also*, is in *exc*'s text or traceback, nor in a cause or context it chains
+    or their attributes.
 
-    Both ends are searched: pydantic shortens a long ``input_value`` in the middle.
+    Both ends are searched: pydantic shortens a long ``input_value`` in the middle. A request's headers are read raw:
+    their repr hides Authorization.
     """
     texts = ["".join(traceback.format_exception(exc))]
     pending: list[BaseException | None] = [exc]
@@ -2363,11 +2366,18 @@ def _assert_secret_absent(exc: BaseException) -> None:
         seen.add(id(e))
         texts += [str(e), repr(e), repr(e.args)]
         # dir(), not vars(): UnicodeDecodeError.object is not in __dict__.
-        texts += [repr(getattr(e, name, None)) for name in dir(e) if not name.startswith("__")]
+        for name in (name for name in dir(e) if not name.startswith("__")):
+            try:
+                value = getattr(e, name, None)
+            except RuntimeError:  # httpx2's ``request`` when none is attached
+                continue
+            texts.append(repr(value))
+            if isinstance(value, httpx2.Request):
+                texts += [str(value.url), repr(value.headers.raw)]
         if isinstance(e, ValidationError):
             texts.append(repr(e.errors()))
         pending += [e.__cause__, e.__context__]
-    assert not [part for part in (_SECRET[:8], _SECRET[-5:]) for text in texts if part in text]
+    assert not [part for part in (_SECRET[:8], _SECRET[-5:], *also) for text in texts if part in text]
 
 
 def _token(c: RegistryClient) -> object:
@@ -2505,3 +2515,205 @@ def test_sdk_login_error_leaves_no_token_in_the_exception(monkeypatch: pytest.Mo
     with pytest.raises(sdk_api.SDKError) as exc_info:
         sdk_api.login(registry="https://registry.test/api/v1")
     _assert_secret_absent(exc_info.value)
+
+
+# ---------------------------------------------------------------------------
+# A transport failure leaves no token or signed URL in the exception (GHSA-p4cr-hqg5-vfj2)
+# ---------------------------------------------------------------------------
+
+# A presigned storage URL whose signature is the fake secret.
+_SIGNED_URL = "https://storage.test/bucket/a.bit?X-Amz-Credential=fake&X-Amz-Signature=" + _SECRET
+
+
+def _fail(error: httpx2.HTTPError) -> httpx2.Response:
+    raise error
+
+
+def _cut_off(request: httpx2.Request) -> httpx2.Response:
+    def _body():
+        yield b'{"used_bytes": '
+        raise httpx2.RemoteProtocolError("peer closed connection without sending complete message body")
+
+    return httpx2.Response(200, content=_body(), request=request)
+
+
+@pytest.mark.parametrize(
+    ("handler", "message"),
+    [
+        (lambda _r: _fail(httpx2.ConnectError("[Errno 111] Connection refused")), "ConnectError (registry.test): "),
+        (lambda _r: _fail(httpx2.ConnectTimeout("timed out")), "ConnectTimeout (registry.test): timed out"),
+        (lambda _r: _fail(httpx2.ReadTimeout("timed out")), "ReadTimeout (registry.test): timed out"),
+        (_cut_off, "RemoteProtocolError (registry.test): the connection closed early, or the response is not HTTP"),
+    ],
+    ids=["refused", "connect-timeout", "read-timeout", "cut-off"],
+)
+@pytest.mark.parametrize("call", [lambda c: c.get_namespace_quota("ns"), _download], ids=["request", "download"])
+def test_a_transport_failure_leaves_no_token_in_the_exception(call, handler, message: str) -> None:
+    """httpx2 attaches the request, its Authorization header too, to the error it raises."""
+    with pytest.raises(NetworkError) as exc_info:
+        call(_https_client(handler, token=_SECRET))
+    _assert_secret_absent(exc_info.value)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+    assert str(exc_info.value).startswith(f"Network error: {message}")
+
+
+def test_a_download_redirected_to_storage_that_fails_leaves_no_signed_url_in_the_exception() -> None:
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(302, headers={"Location": _SIGNED_URL}, request=request)
+        raise httpx2.ConnectError("[Errno 111] Connection refused")
+
+    with pytest.raises(NetworkError) as exc_info:
+        _download(_https_client(_handler, token=_SECRET))
+    _assert_secret_absent(exc_info.value, "X-Amz-Signature")
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+    assert str(exc_info.value).startswith("Network error: ConnectError (storage.test): ")
+
+
+@pytest.mark.parametrize(
+    ("listening", "header", "message"),
+    [
+        (False, _SECRET, "ConnectError (127.0.0.1): "),
+        # h11 refuses the header and quotes its value.
+        (True, _SECRET + "\n", "LocalProtocolError (127.0.0.1): a request header has an invalid value"),
+    ],
+    ids=["storage-unreachable", "header-refused"],
+)
+def test_a_failed_upload_leaves_no_signed_url_in_the_exception(listening: bool, header: str, message: str) -> None:
+    """Through the real storage client, over loopback: no test double builds the error or its request."""
+    import socket
+
+    from fabricgate.models.api.responses import ArtifactUploadTicket
+
+    with socket.socket() as storage:
+        storage.bind(("127.0.0.1", 0))
+        if listening:
+            storage.listen(1)
+        ticket = ArtifactUploadTicket(
+            filename="a.bit",
+            sha256="a" * 64,
+            url=f"http://127.0.0.1:{storage.getsockname()[1]}/bucket/a.bit?X-Amz-Signature={_SECRET}",
+            # A key for server-side encryption is as secret as the signature.
+            headers={"x-amz-server-side-encryption-customer-key": header},
+        )
+        with pytest.raises(NetworkError) as exc_info:
+            _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
+    _assert_secret_absent(exc_info.value, "X-Amz-Signature")
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+    assert str(exc_info.value).startswith(f"Network error uploading a.bit: {message}")
+
+
+def test_sdk_network_error_leaves_no_token_in_the_exception() -> None:
+    """The SDKError has the NetworkError as its cause, and that one nothing; over loopback, to a port that refuses."""
+    import socket
+
+    from fabricgate.sdk import api as sdk_api
+
+    with socket.socket() as registry:
+        registry.bind(("127.0.0.1", 0))
+        with pytest.raises(sdk_api.SDKError) as exc_info:
+            sdk_api.quota(
+                namespace="ns", registry=f"http://127.0.0.1:{registry.getsockname()[1]}/api/v1", token=_SECRET
+            )
+    _assert_secret_absent(exc_info.value)
+    assert isinstance(exc_info.value.__cause__, NetworkError)
+    assert exc_info.value.__cause__.__cause__ is None
+    assert exc_info.value.__cause__.__context__ is None
+
+
+def test_naming_the_host_does_not_fail() -> None:
+    """Building the error must not raise inside the ``except``, where it would chain the request as the context."""
+    from fabricgate.client.registry_client import _network_error
+
+    # A host idna cannot decode. Only an explicit Host header lets httpx2 send to it; an upload ticket's can carry one.
+    request = httpx2.Request("PUT", "https://my_bucket.xn--p1ai/a.bit", headers={"Host": "my_bucket.xn--p1ai"})
+    error = _network_error(httpx2.ConnectError("[Errno -2] Name or service not known", request=request))
+    assert str(error) == "Network error: ConnectError (my_bucket.xn--p1ai): [Errno -2] Name or service not known"
+    # No request attached: httpx2's ``request`` raises RuntimeError.
+    assert str(_network_error(httpx2.ConnectError("refused"))) == "Network error: ConnectError: refused"
+
+
+# The fake secret with a character httpx2 cannot encode: it encodes header names and values as ASCII, and its
+# UnicodeEncodeError holds the whole value (``object``), ``Bearer <token>`` for the token.
+_SECRET_NOT_ASCII = _SECRET[:16] + "é" + _SECRET[16:]
+
+
+def test_a_token_that_is_not_ascii_is_refused_without_quoting_it() -> None:
+    from fabricgate.client.errors import FailureKind
+
+    with pytest.raises((RegistryError, UnicodeEncodeError)) as exc_info:
+        RegistryClient(base_url="https://registry.test/api/v1", token=_SECRET_NOT_ASCII)
+    _assert_secret_absent(exc_info.value)
+    assert isinstance(exc_info.value, RegistryError)
+    assert exc_info.value.kind is FailureKind.INVALID
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
+def test_sdk_with_a_token_that_is_not_ascii_reports_invalid_configuration() -> None:
+    from fabricgate.sdk import api as sdk_api
+
+    with pytest.raises((sdk_api.SDKError, UnicodeEncodeError)) as exc_info:
+        sdk_api.quota(namespace="ns", registry="https://registry.test/api/v1", token=_SECRET_NOT_ASCII)
+    _assert_secret_absent(exc_info.value)
+    assert isinstance(exc_info.value, sdk_api.SDKError)
+    assert exc_info.value.code is sdk_api.ExitKind.INVALID  # exit 3
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [{"x-amz-server-side-encryption-customer-key": _SECRET_NOT_ASCII}, {"x-amz-meta-é": "v"}],
+    ids=["value", "name"],
+)
+def test_an_upload_header_that_is_not_ascii_is_refused_without_quoting_it(headers: dict[str, str]) -> None:
+    import socket
+
+    from fabricgate.models.api.responses import ArtifactUploadTicket
+
+    with socket.socket() as storage:  # bound but not listening: refused, should anything get as far as connecting
+        storage.bind(("127.0.0.1", 0))
+        ticket = ArtifactUploadTicket(
+            filename="a.bit",
+            sha256="a" * 64,
+            url=f"http://127.0.0.1:{storage.getsockname()[1]}/bucket/a.bit?X-Amz-Signature={_SECRET}",
+            headers=headers,
+        )
+        with pytest.raises((RegistryError, UnicodeEncodeError)) as exc_info:
+            _make_client(_transport(200, {})).upload_artifact(ticket, b"data")
+    _assert_secret_absent(exc_info.value, "X-Amz-Signature")
+    assert isinstance(exc_info.value, NetworkError)
+    assert str(exc_info.value) == "Refusing to upload a.bit: the registry handed out a header that is not ASCII."
+
+
+def test_pull_with_a_stored_token_that_is_not_ascii_sends_none(
+    monkeypatch: pytest.MonkeyPatch, tmp_path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Through the real RegistryClient, to a loopback port that refuses: the pull goes out anonymously (a network
+    error, not the refused token), and neither the error nor the warning quotes the token."""
+    import logging
+    import socket
+
+    from fabricgate.models.cli import Credentials
+    from fabricgate.sdk import api as sdk_api
+
+    creds = Credentials(
+        registry="http://127.0.0.1", token=_SECRET_NOT_ASCII, expires_at=datetime(2099, 1, 1, tzinfo=UTC), scopes=[]
+    )
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: creds)
+    with socket.socket() as registry, caplog.at_level(logging.WARNING):
+        registry.bind(("127.0.0.1", 0))
+        with pytest.raises(sdk_api.SDKError) as exc_info:
+            sdk_api.pull(
+                "ns/d:1.0.0",
+                platform="xc7z020/pynq",
+                output=tmp_path,
+                registry=f"http://127.0.0.1:{registry.getsockname()[1]}/api/v1",
+            )
+    _assert_secret_absent(exc_info.value)
+    assert exc_info.value.code is sdk_api.ExitKind.INFRA, str(exc_info.value)
+    assert caplog.text
+    assert _SECRET[:8] not in caplog.text
+    assert _SECRET[-5:] not in caplog.text

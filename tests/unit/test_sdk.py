@@ -2069,6 +2069,45 @@ def test_pull_credential_store_failure_stays_anonymous(
     assert result.version == "1.0.0"
 
 
+def test_pull_with_a_stored_token_that_is_not_ascii_stays_anonymous(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """RegistryClient refuses such a token, and pull needs none: it pulls anonymously and says so, without the token."""
+    import logging
+
+    captured: dict[str, Any] = {}
+
+    class _CapturingClient(_FakeRegistryClientWithDeps):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            captured["token"] = kwargs.get("token")
+            super().__init__(*args, **kwargs)
+
+    token = "fgk_HEAD" + "x" * 8 + "\u00e9" + "x" * 15 + "TAIL9"  # obviously fake
+    _patch_all_rc(monkeypatch, _CapturingClient)
+    monkeypatch.setattr(
+        sdk_api.auth, "load_credentials", lambda _reg, **_kw: _token_creds().model_copy(update={"token": token})
+    )
+
+    with caplog.at_level(logging.WARNING, logger="fabricgate.sdk.designs.pull"):
+        result = sdk_api.pull(
+            "test-ns/blink:1.0.0",
+            platform="xc7z020/pynq",
+            output=tmp_path,
+            cache_dir=tmp_path / "cache",
+            no_deps=True,
+        )
+
+    assert captured["token"] is None
+    assert result.version == "1.0.0"
+    warnings = [r.getMessage() for r in caplog.records if r.name == "fabricgate.sdk.designs.pull"]
+    assert warnings == [
+        "The stored token contains characters that are not ASCII, so it is not sent; pulling anonymously. "
+        "Run 'fabricgate login' to replace it."
+    ]
+    assert "fgk_HEAD" not in caplog.text
+    assert "TAIL9" not in caplog.text
+
+
 def test_pull_credential_resolution_programmer_error_propagates(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,

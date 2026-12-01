@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -29,6 +30,8 @@ from fabricgate.sdk._helpers import (
     _parse_design_ref,
     _registry_errors,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def pull(
@@ -97,7 +100,13 @@ def pull(
             creds = auth.load_credentials(registry, include_env=False)
         except (OSError, ValueError):
             creds = None
-        if creds is not None:
+        if creds is not None and not creds.token.isascii():
+            # RegistryClient refuses such a token (InvalidTokenError), and a pull does not need one.
+            logger.warning(
+                "The stored token contains characters that are not ASCII, so it is not sent; pulling anonymously. "
+                "Run 'fabricgate login' to replace it."
+            )
+        elif creds is not None:
             effective_token = creds.token
 
     try:

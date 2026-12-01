@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 import ipaddress
 import json
 import ssl
@@ -10,7 +11,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from time import monotonic
-from typing import TYPE_CHECKING, Any, Protocol, TypeVar, runtime_checkable
+from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, runtime_checkable
 from urllib.parse import quote
 
 import httpcore2  # httpx2's own transport layer, installed with it at the same version
@@ -114,6 +115,23 @@ class InvalidRegistryURLError(RegistryError):
     Either it is not a URL, or it is plain ``http://`` to another host while a token would be sent.
 
     It is invalid configuration, not a transport failure: ``kind`` is ``FailureKind.INVALID``.
+    """
+
+    def __init__(self, message: str) -> None:
+        self.status_code = 0
+        self.error = None
+        Exception.__init__(self, message)
+
+    @property
+    def kind(self) -> FailureKind:
+        return FailureKind.INVALID
+
+
+class InvalidTokenError(RegistryError):
+    """Raised when the token cannot be sent: it has characters that are not ASCII, which httpx2 cannot put in a header.
+
+    It is invalid configuration, not a transport failure: ``kind`` is ``FailureKind.INVALID``. The message does not
+    quote the token.
     """
 
     def __init__(self, message: str) -> None:
@@ -522,25 +540,63 @@ def _raise_for_status(resp: httpx2.Response) -> None:
     raise RegistryError(resp.status_code, err, retry_after=resp.headers.get("Retry-After"))
 
 
-@contextmanager
-def _transport_errors() -> Iterator[None]:
+_PLAIN_ERRORS = (
+    httpx2.TimeoutException,
+    httpx2.NetworkError,
+    httpx2.ProxyError,
+    httpx2.UnsupportedProtocol,
+    httpx2.DecodingError,
+    OSError,
+)
+"""Errors whose text comes from the OS, TLS, a proxy's status line or this client, never from a header or URL."""
+
+
+def _network_error(exc: httpx2.HTTPError | OSError, doing: str = "") -> NetworkError:
+    """The NetworkError for transport failure *exc*: its type, the host and, if it is one of _PLAIN_ERRORS, its text.
+
+    Raise it outside the ``except``, ``from None``: *exc*'s ``request`` holds the token (``Authorization``) or a
+    presigned upload URL, so *exc* must be neither the cause nor the context.
+    """
     try:
-        yield
-    except httpx2.InvalidURL as exc:
-        raise InvalidRegistryURLError(f"Invalid registry URL: {exc}") from exc
-    except httpx2.HTTPError as exc:
-        # Transport failures (connect/DNS/timeout) surface as ``httpx2.HTTPError``.
-        # Translate them into ``NetworkError`` so ``httpx2`` stays confined to this
-        # layer; ``NetworkError.kind`` is ``FailureKind.INFRA``. Error responses,
-        # with or without a parseable body, raise ``RegistryError`` and pass through.
-        if isinstance(exc, httpx2.LocalProtocolError):
-            # h11 quotes the offending header, which may be the Authorization token,
-            # so neither the message nor the chained cause may carry it.
-            raise NetworkError(
-                "Network error: the request has an invalid header value"
-                " (does the token contain whitespace or a newline?)"
-            ) from None
-        raise NetworkError(f"Network error: {exc}") from exc
+        request = getattr(exc, "request", None)
+    except RuntimeError:  # an httpx2 error with no request attached
+        request = None
+    # raw_host, not host: decoding an xn-- label can fail, and a failure here would chain *exc* as the context.
+    where = f" ({request.url.raw_host.decode('ascii', 'replace')})" if isinstance(request, httpx2.Request) else ""
+    if isinstance(exc, _PLAIN_ERRORS):
+        detail = str(exc)
+    elif isinstance(exc, httpx2.LocalProtocolError):  # h11 quotes the header, which may be the token
+        detail = "a request header has an invalid value, such as a token with whitespace or a newline"
+    elif isinstance(exc, httpx2.RemoteProtocolError):  # h11 can quote what the server sent
+        detail = "the connection closed early, or the response is not HTTP"
+    else:
+        detail = ""
+    message = f"Network error{doing}: {type(exc).__name__}{where}"
+    return NetworkError(f"{message}: {detail}" if detail else message)
+
+
+_P = ParamSpec("_P")
+_T = TypeVar("_T")
+
+
+def _transport_errors(method: Callable[_P, _T]) -> Callable[_P, _T]:
+    """Make *method* raise httpx2's errors as RegistryErrors, so httpx2 stays confined to this layer.
+
+    A transport failure (connect, DNS, timeout, a cut-off response) becomes a NetworkError (``FailureKind.INFRA``).
+    Error responses, with or without a parseable body, raise RegistryError and pass through.
+    """
+
+    @functools.wraps(method)
+    def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _T:
+        try:
+            return method(*args, **kwargs)
+        except httpx2.InvalidURL as exc:
+            raise InvalidRegistryURLError(f"Invalid registry URL: {exc}") from exc
+        except httpx2.HTTPError as exc:
+            failure = _network_error(exc)
+        raise failure from None
+
+    return wrapper
 
 
 def _platform_part(field_name: str) -> list[str]:
@@ -576,6 +632,12 @@ class RegistryClient:
         *,
         credentials: bool = False,
     ) -> None:
+        if token and not token.isascii():
+            # httpx2 encodes headers as ASCII, and its UnicodeEncodeError holds the whole header, token included.
+            raise InvalidTokenError(
+                "The token contains characters that are not ASCII, so it cannot be sent. "
+                "Check where it comes from: the token passed in, FABRICGATE_TOKEN or the stored credentials."
+            )
         headers: dict[str, str] = {}
         if token:
             headers["Authorization"] = f"Bearer {token}"
@@ -589,10 +651,14 @@ class RegistryClient:
         except OSError as exc:
             # The SSL context is built here, so an SSL_CERT_FILE that does not exist
             # fails before any request; report it like other transport failures.
-            raise NetworkError(f"Network error: {exc}") from exc
+            failure: NetworkError | None = _network_error(exc)
         except httpx2.InvalidURL as exc:
             # e.g. a typo in the port of --registry / FG_REGISTRY / config (not an OSError or HTTPError).
             raise InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}") from exc
+        else:
+            failure = None
+        if failure is not None:
+            raise failure from None
         url = self._client.base_url
         if url.scheme not in ("http", "https"):
             # httpx2 also speaks ws (plain http) and wss, which the http/https checks below would miss.
@@ -620,9 +686,10 @@ class RegistryClient:
 
     # ---- helpers ----
 
+    @_transport_errors
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx2.Response:
         """Send a request and read its body with a bound: :data:`MAX_RESPONSE_BYTES`, or an error's prefix."""
-        with _transport_errors(), _within(RESPONSE_READ_SECONDS), self._client.stream(method, path, **kwargs) as resp:
+        with _within(RESPONSE_READ_SECONDS), self._client.stream(method, path, **kwargs) as resp:
             if not resp.is_success:
                 _raise_for_status(_read_error(resp))
             body = _read_prefix(resp, MAX_RESPONSE_BYTES)
@@ -697,6 +764,7 @@ class RegistryClient:
         )
         return resp.content
 
+    @_transport_errors
     def download_artifact(
         self,
         namespace: str,
@@ -721,7 +789,7 @@ class RegistryClient:
             f"/platforms/{_seg(board_id)}/{_seg(runtime)}/artifacts/{_seg(filename)}"
         )
         # One deadline across the redirects: the response headers within the grace, the body by its length.
-        with _transport_errors(), _within(DOWNLOAD_GRACE_SECONDS):
+        with _within(DOWNLOAD_GRACE_SECONDS):
             resp = self._client.send(self._client.build_request("GET", path), stream=True, follow_redirects=False)
             try:
                 # Redirects are followed by hand so a hop from https to plain http is refused before it is
@@ -862,6 +930,11 @@ class RegistryClient:
             raise NetworkError(
                 f"Refusing to upload {ticket.filename}: the registry handed out a URL that is not https."
             )
+        if not all(name.isascii() and value.isascii() for name, value in ticket.headers.items()):
+            # httpx2 encodes headers as ASCII, and its UnicodeEncodeError holds the value, which may be a key.
+            raise NetworkError(
+                f"Refusing to upload {ticket.filename}: the registry handed out a header that is not ASCII."
+            )
         try:
             # One deadline from the wait for storage's answer to the end of an error body; sending is not counted.
             with (
@@ -875,10 +948,12 @@ class RegistryClient:
                 detail = _read_prefix(resp, _MAX_ERROR_BODY_BYTES).decode(errors="replace")
         except (httpx2.HTTPError, OSError) as exc:
             # Building the storage client can hit the same OSError as ``__init__``.
-            raise NetworkError(f"Network error uploading {ticket.filename}: {exc}") from exc
-        # The storage client does not follow redirects, so a 3xx means nothing was stored.
-        # 400 BadDigest means the bytes did not match the signed digest.
-        raise NetworkError(f"Upload of {ticket.filename} failed with {resp.status_code}: {detail[:200]}")
+            failure = _network_error(exc, f" uploading {ticket.filename}")
+        else:
+            # The storage client does not follow redirects, so a 3xx means nothing was stored.
+            # 400 BadDigest means the bytes did not match the signed digest.
+            failure = NetworkError(f"Upload of {ticket.filename} failed with {resp.status_code}: {detail[:200]}")
+        raise failure from None
 
     def publish_version(
         self,
