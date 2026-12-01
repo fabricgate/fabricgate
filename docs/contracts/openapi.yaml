@@ -240,9 +240,14 @@ paths:
         - ``index``: Design Index (YAML)\n- ``readme`` (optional): README markdown\n\
         - ``platform:{board_id}/{runtime}:manifest``: Platform Manifest (YAML)\n-\
         \ ``platform:{board_id}/{runtime}:artifact:{filename}``: artifact file\n-\
-        \ ``platform:{board_id}/{runtime}:attestation:{bundle}`` (optional): the cosign\n\
-        \  bundle that signs the platform manifest (``attestation.bundle``); stored\
-        \ like an\n  inline artifact and served from ``artifacts/{bundle}``"
+        \ ``platform:{board_id}/{runtime}:artifact-url:{filename}``: the artifact's\
+        \ ``https``\n  URL as a text field, in place of the file; the registry fetches\
+        \ it once to check the\n  manifest's ``sha256``, keeps only the URL, and downloads\
+        \ redirect to it. The URL's\n  host must be one the registry allows; any other\
+        \ host is rejected with 400. Send\n  either this or ``artifact:{filename}``\
+        \ for a file, not both\n- ``platform:{board_id}/{runtime}:attestation:{bundle}``\
+        \ (optional): the cosign\n  bundle that signs the platform manifest (``attestation.bundle``);\
+        \ stored like an\n  inline artifact and served from ``artifacts/{bundle}``"
       operationId: publish_version_api_v1_namespaces__namespace__designs__design__versions__version__post
       parameters:
       - name: namespace
@@ -668,9 +673,14 @@ paths:
       summary: Add Platform
       description: "Add a platform to an existing version via multipart/form-data.\n\
         \nExpected parts:\n- ``manifest``: Platform Manifest (YAML)\n- ``artifact:{filename}``:\
-        \ artifact file(s)\n- ``attestation:{bundle}`` (optional): the cosign bundle\
-        \ that signs the platform\n  manifest (``attestation.bundle``); stored like\
-        \ an inline artifact and served from\n  ``artifacts/{bundle}``"
+        \ artifact file(s)\n- ``artifact-url:{filename}``: the artifact's ``https``\
+        \ URL as a text field, in place\n  of the file; the registry fetches it once\
+        \ to check the manifest's ``sha256``, keeps\n  only the URL, and downloads\
+        \ redirect to it. The URL's host must be one the registry\n  allows; any other\
+        \ host is rejected with 400. Send either this or\n  ``artifact:{filename}``\
+        \ for a file, not both\n- ``attestation:{bundle}`` (optional): the cosign\
+        \ bundle that signs the platform\n  manifest (``attestation.bundle``); stored\
+        \ like an inline artifact and served from\n  ``artifacts/{bundle}``"
       operationId: add_platform_api_v1_namespaces__namespace__designs__design__versions__version__platforms__board_id___runtime__post
       parameters:
       - name: namespace

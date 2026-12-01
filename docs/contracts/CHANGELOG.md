@@ -38,6 +38,7 @@ That tag is the version of these contracts. The OpenAPI documents keep
 - Stored credentials are keyed by the registry URL without a trailing `/`, so `--registry https://host/api/v1/` and `https://host/api/v1` use the same login, and `fabricgate.client.delete_credentials()` removes it whichever form it is given. A login stored under a URL with a trailing `/` by an earlier version is still found, and is removed by `delete_credentials()` and replaced by the next login.
 - `fabricgate login` (and `fabricgate.client.save_credentials()`) reads the token back from the keychain after saving it and falls back to `~/.fabricgate/credentials.json` when it is not there. With a keyring backend that stores nothing, such as `keyring.backends.null.Keyring`, login used to report a keychain save, keep nothing and remove the token an earlier login had left in the file.
 - `fabricgate build`: an HWH interface whose VLNV has no `:` no longer fails with an `IndexError`, and an `OSError` while reading the bitstream for `--npq` is exit 4 with a message instead of a traceback.
+- `openapi.yaml` / `openapi.json`: the descriptions of Publish Version and Add Platform now list the `artifact-url` part that 0.1.2 added (the artifact's `https` URL as a text field, in place of the file, on a host the registry allows). Only the two descriptions change.
 
 No API or schema change.
 
