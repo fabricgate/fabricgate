@@ -282,7 +282,7 @@ def _build_nanopynq(
         exit_with(FailureKind.INFRA)
     try:
         entry = BoardDb.load().lookup(board)
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         click.echo(f"Error: Board DB load failed: {exc}", err=True)
         exit_with(FailureKind.INFRA)
     click.echo(f"  board: {sanitize(board)}, bitstream: {bitstream_file}")
@@ -518,7 +518,7 @@ def _choose_board(hwh_info: HwhInfo) -> tuple[str, str | None]:
     """Return ``(board_id, device_family)``, asking before using a board that is not in the Board DB."""
     try:
         db = BoardDb.load()
-    except Exception as exc:
+    except (OSError, ValueError) as exc:
         click.echo(f"Error: Board DB load failed: {exc}", err=True)
         # INFRA: failed to load local Board DB (ADR-008 exit-code standard).
         exit_with(FailureKind.INFRA)
