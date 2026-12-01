@@ -5118,6 +5118,41 @@ def test_push_reports_an_index_too_deep_to_write_back(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(
+    ("promote", "message"),
+    [
+        pytest.param(False, "xc7z020/pynq/manifest.yaml is nested too deeply to rewrite", id="filling-sha256"),
+        pytest.param(True, "manifest of custom-xczu7ev/pynq is nested too deeply to rewrite", id="promoting"),
+    ],
+)
+def test_push_reports_a_manifest_too_deep_to_write_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, promote: bool, message: str
+) -> None:
+    """#248: like the index, a manifest push can read may be too deep to rewrite with its sha256 or promoted board."""
+    import yaml
+
+    push_module = importlib.import_module("fabricgate.sdk.designs.push")
+    monkeypatch.setattr(push_module, "RegistryClient", lambda *_a, **_kw: pytest.fail("contacted the registry"))
+    if promote:
+        # No placeholder sha256, so only the promotion rewrites the manifest.
+        _write_push_project_custom_board(tmp_path)
+        manifest_path = tmp_path / "custom-xczu7ev" / "pynq" / "manifest.yaml"
+    else:
+        _write_push_project(tmp_path, placeholder_digest=True, placeholder_artifact_sha=True)
+        manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    deep = "[" * 380 + "]" * 380
+    manifest_path.write_text(f"{manifest_path.read_text()}\nx: {deep}\n")
+    assert yaml.safe_load(manifest_path.read_text())  # the error below comes from writing the manifest back
+    with pytest.raises(sdk_api.SDKError, match=message) as exc_info:
+        sdk_api.push(
+            tmp_path,
+            token="unused",
+            board_override="generic-xczu7ev" if promote else None,
+            registry="http://127.0.0.1:9/api/v1",
+        )
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize(
     "manifest_text", ["schema: nope\n", "runtime: [", pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply")]
 )
 def test_verify_reports_a_broken_manifest(tmp_path: Path, manifest_text: str) -> None:
