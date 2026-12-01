@@ -1330,6 +1330,35 @@ class TestPublishVersionArtifactUrl:
         part = next(p for p in seen["body"].split(b"\r\n--") if f'name="{field}"'.encode() in p)
         assert b"Content-Type: " + content_type in part
 
+    @pytest.mark.parametrize(
+        "field",
+        [
+            # The file name contains ":artifact-url:", but the kind is artifact / attestation.
+            "platform:xc7z020/pynq:artifact:a:artifact-url:b.bit",
+            "platform:xc7z020/pynq:attestation:a:artifact-url:b.sigstore",
+            # No file name after the kind: not an artifact-url part (client-behavior §3.1).
+            "platform:xc7z020/pynq:artifact-url",
+        ],
+    )
+    def test_artifact_url_is_picked_by_the_part_kind(self, field: str) -> None:
+        seen: dict[str, bytes] = {}
+
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            seen["body"] = request.read()
+            return httpx2.Response(
+                200,
+                json={"name": "demo/blink", "version": "1.0.0", "platforms": ["xc7z020/pynq"], "published_at": _NOW},
+                request=request,
+            )
+
+        client = _make_client(httpx2.MockTransport(_handler))
+        # Not UTF-8: a text field would fail to decode.
+        client.publish_version("demo", "blink", "1.0.0", {field: b"\xff\x00"})
+
+        part = next(p for p in seen["body"].split(b"\r\n--") if f'name="{field}"'.encode() in p)
+        assert f'filename="{field}"'.encode() in part
+        assert b"Content-Type: application/octet-stream" in part
+
 
 # ---------------------------------------------------------------------------
 # URL path segments
