@@ -52,16 +52,35 @@ def _try_keyring_save(cred: Credentials) -> bool:
     return False
 
 
+def _keyring_has(registry: str) -> bool:
+    """Whether the keychain holds an entry for *registry*; False without a keyring.
+
+    A keychain that cannot be read (locked, access denied) raises ``OSError``: it may hold one.
+    """
+    import keyring
+    from keyring.errors import NoKeyringError
+
+    try:
+        return keyring.get_password(_KEYRING_SERVICE, registry) is not None
+    except NoKeyringError:
+        return False
+    except Exception as exc:
+        # Not only KeyringLocked: macOS reports a locked keychain without a prompt as a plain KeyringError.
+        raise OSError(f"the OS keychain cannot be checked ({exc})") from exc
+
+
 def _try_keyring_delete(registry: str) -> bool:
     try:
         import keyring
 
+        # keyring's null backend "deletes" without an error; logout must not report a removal it did not make.
+        if not _keyring_has(registry):
+            return False
         keyring.delete_password(_KEYRING_SERVICE, registry)
         return True
     except Exception:
-        # No entry and no usable keyring both mean there is nothing to remove here.
-        # delete_credentials clears the file either way; False only tells it the
-        # keychain did not hold the token.
+        # Not raised here: a login must not fail over an old entry. delete_credentials
+        # clears the file either way and then checks whether the entry is still there.
         pass
     return False
 
@@ -158,19 +177,37 @@ def save_credentials(cred: Credentials, path: Path | None = None) -> Literal["ke
     return "file"
 
 
-def delete_credentials(registry: str, path: Path | None = None) -> None:
+def delete_credentials(registry: str, path: Path | None = None) -> list[Literal["keyring", "file"]]:
     """Remove credentials for *registry* from both the keychain and the file.
 
     Both are cleared because an earlier login may have fallen back to the file;
     leaving that entry would bring the old token back once the keychain is empty.
+    Returns where credentials were removed from (``"keyring"``, ``"file"``), empty if none were saved.
+    Raises ``OSError`` when an entry may stay behind: the file cannot be rewritten, or the keychain kept
+    it or cannot be read.
     """
-    deleted = [_try_keyring_delete(key) for key in _keys(registry)]
-    deleted_from_keyring = any(deleted)
+    keys = _keys(registry)
+    deleted = [_try_keyring_delete(key) for key in keys]
+    removed: list[Literal["keyring", "file"]] = ["keyring"] if any(deleted) else []
+    file_path = path or _DEFAULT_CRED_PATH
     try:
-        _drop_file_entry(registry, path or _DEFAULT_CRED_PATH)
+        creds = _load_creds_file(file_path)
     except (OSError, ValueError):
         # The keychain entry is already gone; an unreadable file must not turn
         # that into a failure (it could not be loaded either).
-        if not deleted_from_keyring:
+        if not removed:
             raise
         _log.debug("credentials file unreadable, keychain entry removed")
+        creds = {}
+    if [key for key in keys if creds.pop(key, None) is not None]:
+        # Not caught: a file we cannot rewrite still gives the token to the next command.
+        _save_creds_file(creds, file_path)
+        removed.append("file")
+    try:
+        if not any(_keyring_has(key) for key in keys):
+            return removed
+        problem = "the OS keychain still holds credentials for this registry and did not remove them"
+    except OSError as exc:
+        problem = f"{exc}, so it may still hold credentials for this registry"
+    # The caller gets no return value, so the message also says what was removed.
+    raise OSError(f"{problem}; the entry in {file_path} was removed" if "file" in removed else problem)

@@ -120,6 +120,7 @@ def file_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth_module, "_try_keyring_load", lambda _registry: None)
     monkeypatch.setattr(auth_module, "_try_keyring_save", lambda _cred: False)
     monkeypatch.setattr(auth_module, "_try_keyring_delete", lambda _registry: False)
+    monkeypatch.setattr(auth_module, "_keyring_has", lambda _registry: False)
 
 
 # ============================================================================
@@ -147,8 +148,15 @@ class TestAuth:
     def test_delete(self, tmp_path: Path, file_credentials: None) -> None:
         p = tmp_path / "creds.json"
         save_credentials(self._cred(), p)
-        delete_credentials("https://r.example.com", p)
+        assert delete_credentials("https://r.example.com", p) == ["file"]
         assert load_credentials("https://r.example.com", p) is None
+
+    def test_delete_reports_nothing_removed(self, tmp_path: Path, file_credentials: None) -> None:
+        """#235: logout says what it removed, so an absent login is an empty list."""
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred("https://other.example.com"), p)
+        assert delete_credentials("https://r.example.com", p) == []
+        assert load_credentials("https://other.example.com", p) is not None
 
     def test_save_reports_file_store(self, tmp_path: Path, file_credentials: None) -> None:
         assert save_credentials(self._cred(), tmp_path / "creds.json") == "file"
@@ -162,7 +170,7 @@ class TestAuth:
         p = tmp_path / "creds.json"
         save_credentials(self._cred(), p)
         monkeypatch.setattr(auth_module, "_try_keyring_delete", lambda _registry: True)
-        delete_credentials("https://r.example.com", p)
+        assert delete_credentials("https://r.example.com", p) == ["keyring", "file"]
         assert load_credentials("https://r.example.com", p) is None
 
     def test_delete_after_keyring_delete_tolerates_corrupt_file(
@@ -173,8 +181,25 @@ class TestAuth:
         p = tmp_path / "creds.json"
         p.write_text("{bad", encoding="utf-8")
         monkeypatch.setattr(auth_module, "_try_keyring_delete", lambda _registry: True)
-        delete_credentials("https://r.example.com", p)
+        assert delete_credentials("https://r.example.com", p) == ["keyring"]
         assert p.read_text(encoding="utf-8") == "{bad"
+
+    def test_delete_raises_when_the_file_cannot_be_rewritten(
+        self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#235: unlike an unreadable file, one that keeps its entry would give the token to the next command."""
+        import fabricgate.client.auth as auth_module
+
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred(), p)
+        monkeypatch.setattr(auth_module, "_try_keyring_delete", lambda _registry: True)
+
+        def _read_only(_creds: object, _path: Path) -> None:
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(auth_module, "_save_creds_file", _read_only)
+        with pytest.raises(OSError):
+            delete_credentials("https://r.example.com", p)
 
     def test_delete_without_keyring_still_reports_corrupt_file(self, tmp_path: Path, file_credentials: None) -> None:
         p = tmp_path / "creds.json"
@@ -343,13 +368,14 @@ class TestAuth:
 
         import keyring as _keyring_module
 
+        saved["https://r.example.com/"] = "old login"
         monkeypatch.setattr(_keyring_module, "set_password", lambda _svc, _reg, _val: saved.update({_reg: _val}))
         monkeypatch.setattr(_keyring_module, "get_password", lambda _svc, _reg: saved.get(_reg))
-        monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(_reg))
+        monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(saved.pop(_reg)))
         assert save_credentials(self._cred("https://r.example.com/"), tmp_path / "creds.json") == "keyring"
         # #205: stored without the trailing "/", and an entry an earlier version saved with it is removed.
         assert list(saved) == ["https://r.example.com"]
-        assert deleted == ["https://r.example.com/"]
+        assert deleted == ["old login"]
 
     @pytest.mark.parametrize("backend", ["null", "fail"])
     def test_keyring_backend_that_stores_nothing_falls_back_to_file(
@@ -372,13 +398,91 @@ class TestAuth:
     def test_keyring_delete_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """keyring.delete_password が成功するとき True を返す (ファイル読み込みなし)。"""
         deleted: list[str] = []
+        stored = {"https://r.example.com": "new login", "https://r.example.com/": "old login"}
 
         import keyring as _keyring_module
 
-        monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(_reg))
-        delete_credentials("https://r.example.com", tmp_path / "creds.json")
+        monkeypatch.setattr(_keyring_module, "get_password", lambda _svc, _reg: stored.get(_reg))
+        monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(stored.pop(_reg)))
+        assert delete_credentials("https://r.example.com", tmp_path / "creds.json") == ["keyring"]
         # #205: an entry saved under the URL with a trailing "/" before it was normalized goes too.
-        assert deleted == ["https://r.example.com", "https://r.example.com/"]
+        assert deleted == ["new login", "old login"]
+
+    @pytest.mark.parametrize("failing_key", ["https://r.example.com", "https://r.example.com/"])
+    def test_keyring_delete_failure_is_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_key: str
+    ) -> None:
+        """#235: an entry the keychain keeps is not reported as removed (or as never saved)."""
+        import keyring as _keyring_module
+        from keyring.errors import PasswordDeleteError
+
+        stored = {"https://r.example.com": "new login", "https://r.example.com/": "old login"}
+
+        def _delete(_svc: str, user: str) -> None:
+            if user == failing_key:
+                raise PasswordDeleteError("locked")
+            stored.pop(user)
+
+        monkeypatch.setattr(_keyring_module, "get_password", lambda _svc, user: stored.get(user))
+        monkeypatch.setattr(_keyring_module, "delete_password", _delete)
+        p = tmp_path / "creds.json"
+        p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
+
+        with pytest.raises(OSError, match="keychain"):
+            delete_credentials("https://r.example.com", p)
+        assert json.loads(p.read_text()) == {}
+
+    @pytest.mark.parametrize("error", ["locked", "macos"])
+    def test_keychain_that_cannot_be_read_is_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: str
+    ) -> None:
+        """#235: a keychain that cannot be read may still hold the login, so it is not "nothing saved".
+
+        macOS reports a locked keychain without a prompt (-25308) as a plain KeyringError.
+        """
+        import keyring as _keyring_module
+        from keyring.errors import KeyringError, KeyringLocked
+
+        def _unreadable(_svc: str, _user: str) -> None:
+            if error == "locked":
+                raise KeyringLocked("unlock prompt dismissed")
+            raise KeyringError("Can't get password from keychain: (-25308, 'Unknown Error')")
+
+        monkeypatch.setattr(_keyring_module, "get_password", _unreadable)
+        monkeypatch.setattr(_keyring_module, "delete_password", _unreadable)
+        p = tmp_path / "creds.json"
+        p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
+
+        with pytest.raises(OSError, match="cannot be checked"):
+            delete_credentials("https://r.example.com", p)
+        assert json.loads(p.read_text()) == {}
+
+    def test_locked_keychain_does_not_fail_a_keychain_login(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Removing the trailing-"/" entry after a keychain save stays best effort."""
+        import fabricgate.client.auth as auth_module
+
+        def _locked(_registry: str) -> bool:
+            raise OSError("the OS keychain is locked")
+
+        monkeypatch.setattr(auth_module, "_try_keyring_save", lambda _cred: True)
+        monkeypatch.setattr(auth_module, "_keyring_has", _locked)
+        assert save_credentials(self._cred(), tmp_path / "creds.json") == "keyring"
+
+    @pytest.mark.parametrize("backend", ["null", "fail"])
+    def test_keyring_backend_that_stores_nothing_reports_no_keychain_delete(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+    ) -> None:
+        """#235: null の delete_password はエラーなしで何もしないので、キーチェーンから消したと報告しない。"""
+        import keyring.core
+        from keyring.backends import fail, null
+
+        monkeypatch.setattr(keyring.core, "_keyring_backend", {"null": null.Keyring, "fail": fail.Keyring}[backend]())
+        p = tmp_path / "creds.json"
+        assert delete_credentials("https://r.example.com", p) == []
+        p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
+        assert delete_credentials("https://r.example.com", p) == ["file"]
 
     def test_token_env_wins_over_stored(
         self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch

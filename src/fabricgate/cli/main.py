@@ -15,6 +15,7 @@ from fabricgate.cli.commands.info import info_cmd
 from fabricgate.cli.commands.license_check import license_check_cmd
 from fabricgate.cli.commands.list_cmd import list_cmd
 from fabricgate.cli.commands.login import login_cmd
+from fabricgate.cli.commands.logout import logout_cmd
 from fabricgate.cli.commands.pull import pull_cmd
 from fabricgate.cli.commands.push import push_cmd
 from fabricgate.cli.commands.quota import quota_cmd
@@ -81,6 +82,7 @@ main.add_command(info_cmd)
 main.add_command(pull_cmd)
 main.add_command(verify_cmd)
 main.add_command(login_cmd)
+main.add_command(logout_cmd)
 main.add_command(push_cmd)
 main.add_command(quota_cmd)
 main.add_command(token_group)

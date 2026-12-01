@@ -43,7 +43,7 @@ openFPGALoader -b tangnano9k hello-1.0.0/hello.fs
 | `search`, `info`, `diff`, `stats`, `watch` | discover designs and track updates |
 | `pull`, `verify`, `list` | download with digest verification, re-verify, inspect the local cache (`list --remote [--namespace <ns>]` lists designs on the registry) |
 | `build`, `push`, `yank`, `deprecate` | publish your own designs (`build` generates the Platform Manifest and Design Index from a build directory) |
-| `login`, `token`, `quota`, `webhook`, `license-check` | account, automation and policy helpers |
+| `login`, `logout`, `token`, `quota`, `webhook`, `license-check` | account, automation and policy helpers |
 
 `fabricgate --json` gives machine-readable output for every command.
 
