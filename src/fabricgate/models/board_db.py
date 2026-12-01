@@ -8,6 +8,8 @@ Loads ``official.yaml`` (CLI bundle) and ``custom.yaml`` (user-managed) from
 from __future__ import annotations
 
 import importlib.resources
+import logging
+from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, Literal
 
@@ -22,6 +24,8 @@ __all__ = [
     "BoardEntry",
     "BoardInterface",
 ]
+
+_log = logging.getLogger(__name__)
 
 # ---------------------------------------------------------------------------
 # Sub-models
@@ -112,16 +116,22 @@ def _parse_bundled_official() -> list[BoardEntry]:
     Uses ``importlib.resources`` text API so it works correctly in both
     editable-install and zipped-wheel environments.
     """
-    ref = importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml"
-    text = ref.read_text(encoding="utf-8")
-    data: Any = yaml.safe_load(text)
-    return BoardDbFile.model_validate(data).boards
+    return _parse_db_file(importlib.resources.files("fabricgate.data") / "board-db" / "official.yaml")
 
 
-def _parse_db_file(path: Path) -> list[BoardEntry]:
-    """Parse a Board DB YAML file and return its board entries."""
-    data: Any = load_yaml(path.read_text(encoding="utf-8"))
-    return BoardDbFile.model_validate(data).boards
+def _parse_db_file(path: Traversable) -> list[BoardEntry]:
+    """Parse a Board DB YAML file and return its board entries.
+
+    A file that is not UTF-8, not YAML or breaks a Board DB rule raises a ``ValueError`` that starts with
+    the file's path (an ``OSError`` already names it).
+    """
+    try:
+        data: Any = load_yaml(path.read_text(encoding="utf-8"))
+        return BoardDbFile.model_validate(data).boards
+    except (ValueError, yaml.YAMLError) as exc:
+        reason = str(exc)
+    # Raised outside the except, so the error has no cause or context.
+    raise ValueError(f"{path}: {reason}")
 
 
 # ---------------------------------------------------------------------------
@@ -221,3 +231,14 @@ class BoardDb:
     def boards(self) -> list[BoardEntry]:
         """全ボードエントリのリスト."""
         return list(self._boards)
+
+
+def _load_or_warn() -> BoardDb | None:
+    """:meth:`BoardDb.load`, or ``None`` after a warning when it cannot be loaded."""
+    try:
+        return BoardDb.load()
+    except (OSError, ValueError) as exc:
+        # Only what a damaged or unreadable file raises: a programming error (TypeError and such) still surfaces.
+        reason = str(exc)
+    _log.warning("The Board DB cannot be loaded, so none of its boards are used: %s", reason)
+    return None

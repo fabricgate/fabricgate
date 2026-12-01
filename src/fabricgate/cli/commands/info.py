@@ -5,20 +5,17 @@ from __future__ import annotations
 import json
 
 import click
-import yaml
 
 from fabricgate.cli.exit_codes import sdk_errors
 from fabricgate.cli.formatting import format_size, sanitize
-from fabricgate.models.board_db import BoardDb
+from fabricgate.models.board_db import _load_or_warn
 from fabricgate.sdk import api as sdk_api
 
 
 def _board_names() -> dict[str, str]:
     """Board ID → display name from the local Board DB; empty if it cannot be read (the name is only a label)."""
-    try:
-        return {b.board_id: b.display_name for b in BoardDb.load().boards}
-    except (OSError, ValueError, yaml.YAMLError):
-        return {}
+    db = _load_or_warn()
+    return {b.board_id: b.display_name for b in db.boards} if db is not None else {}
 
 
 @click.command(name="info")

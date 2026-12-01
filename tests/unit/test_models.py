@@ -2562,6 +2562,12 @@ boards:
         assert len(db.boards) == 2  # original unaffected
 
 
+# #257 refuses this custom.yaml as a whole: its family is not in board ID form.
+_REFUSED_CUSTOM_YAML = (
+    "version: fabricgate-boarddb/v1\nboards:\n  - {board_id: my-board, display_name: Mine, device_family: XC7Z020}\n"
+)
+
+
 class TestBoardDbSchema:
     """SCH-BOARD-001: YAML schema validation and bundled official.yaml."""
 
@@ -2596,22 +2602,16 @@ class TestBoardDbSchema:
         assert len(zcu.interfaces) == 3
 
     def test_schema_header_validated(self, tmp_path):
-        """Invalid schema version raises ValidationError."""
-        import pytest
-        from pydantic import ValidationError
-
+        """Invalid schema version is refused with an error that names the file."""
         from fabricgate.models.board_db import BoardDb
 
         bad_yaml = tmp_path / "bad.yaml"
         bad_yaml.write_text("version: fabricgate-boarddb/v99\nboards: []\n")
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_missing_device_family_raises(self, tmp_path):
-        """device_family is required — missing it raises ValidationError."""
-        import pytest
-        from pydantic import ValidationError
-
+        """device_family is required — missing it is refused with an error that names the file."""
         from fabricgate.models.board_db import BoardDb
 
         bad_yaml = tmp_path / "bad.yaml"
@@ -2622,14 +2622,11 @@ class TestBoardDbSchema:
             "    display_name: My Board\n"
             "    # device_family intentionally omitted\n"
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_invalid_board_id_format_raises(self, tmp_path):
-        """board_id with uppercase raises ValidationError."""
-        import pytest
-        from pydantic import ValidationError
-
+        """board_id with uppercase is refused with an error that names the file."""
         from fabricgate.models.board_db import BoardDb
 
         bad_yaml = tmp_path / "bad.yaml"
@@ -2640,7 +2637,7 @@ class TestBoardDbSchema:
             "    display_name: Bad\n"
             "    device_family: xczu7ev\n"
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     @pytest.mark.parametrize("family", ["Zynq-7000", "XCZU7EV", "xczu_7ev", "-xczu7ev", "xczu7ev-", "xc zu7ev", ""])
@@ -2653,7 +2650,8 @@ class TestBoardDbSchema:
             f"version: fabricgate-boarddb/v1\nboards:\n"
             f"  - {{board_id: my-board, display_name: Mine, device_family: '{family}'}}\n"
         )
-        with pytest.raises(ValidationError, match=r"boards\.0\.device_family\n  String should match pattern"):
+        refused = rf"^{re.escape(str(custom))}: (?s:.*)boards\.0\.device_family\n  String should match pattern"
+        with pytest.raises(ValueError, match=refused):
             BoardDb.load(official_path=tmp_path / "nope.yaml", custom_path=custom)
 
     @pytest.mark.parametrize("family", ["xczu7ev", "gw1n-9c", "ice40up5k", "x"])
@@ -2670,10 +2668,7 @@ class TestBoardDbSchema:
         assert board.device_family == family
 
     def test_virtual_without_category_raises(self, tmp_path):
-        """virtual=true without category raises ValidationError."""
-        import pytest
-        from pydantic import ValidationError
-
+        """virtual=true without category is refused with an error that names the file."""
         from fabricgate.models.board_db import BoardDb
 
         bad_yaml = tmp_path / "bad.yaml"
@@ -2686,14 +2681,11 @@ class TestBoardDbSchema:
             "    virtual: true\n"
             "    # category intentionally omitted\n"
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_generic_with_boardpart_raises(self, tmp_path):
-        """generic category with boardpart raises ValidationError."""
-        import pytest
-        from pydantic import ValidationError
-
+        """generic category with boardpart is refused with an error that names the file."""
         from fabricgate.models.board_db import BoardDb
 
         bad_yaml = tmp_path / "bad.yaml"
@@ -2707,7 +2699,7 @@ class TestBoardDbSchema:
             "    category: generic\n"
             "    boardpart: 'xilinx.com:zcu104:part0:1.1'\n"
         )
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValueError, match=f"^{re.escape(str(bad_yaml))}: "):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_pico_ice_no_boardpart(self):
@@ -2721,9 +2713,7 @@ class TestBoardDbSchema:
         assert pico.device_family == "ice40up5k"
 
     def test_duplicate_board_id_in_file_raises(self, tmp_path):
-        """DUPLICATE_BOARD_ID: same board_id in one file raises ValidationError."""
-        from pydantic import ValidationError
-
+        """DUPLICATE_BOARD_ID: same board_id in one file is refused with an error that names the file."""
         from fabricgate.models.board_db import BoardDb
 
         dup_yaml = tmp_path / "dup.yaml"
@@ -2737,7 +2727,7 @@ class TestBoardDbSchema:
             "    display_name: ZCU104 B\n"
             "    device_family: xczu7ev\n"
         )
-        with pytest.raises(ValidationError, match="重複"):
+        with pytest.raises(ValueError, match=f"^{re.escape(str(dup_yaml))}: (?s:.*)重複"):
             BoardDb.load(official_path=dup_yaml, custom_path=tmp_path / "nope.yaml")
 
     def test_boardpart_unique_across_files_raises(self, tmp_path):
@@ -2791,6 +2781,82 @@ class TestBoardDbSchema:
         monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", official)
         db = BoardDb.load(custom_path=tmp_path / "nope_custom.yaml")
         assert db.lookup("test-board") is not None
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            pytest.param(b"boards: [\n", id="yaml"),
+            pytest.param(b"\xff\xfe", id="utf-8"),
+            pytest.param(b"x: " + b"[" * 100_000 + b"]" * 100_000, id="nested-too-deeply"),
+            pytest.param(_REFUSED_CUSTOM_YAML.encode(), id="family"),  # #257
+        ],
+    )
+    @pytest.mark.parametrize("which", ["custom", "user-official", "bundled"])
+    def test_load_error_names_the_file(self, tmp_path, monkeypatch, content: bytes, which: str):
+        """#263: the error says which file is at fault, and chains nothing (it is raised outside the except)."""
+        import importlib.resources
+
+        from fabricgate.models.board_db import BoardDb
+
+        bad = tmp_path / "board-db" / ("custom.yaml" if which == "custom" else "official.yaml")
+        bad.parent.mkdir()
+        bad.write_bytes(content)
+        nope = tmp_path / "nope.yaml"
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", bad if which == "user-official" else nope)
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", bad if which == "custom" else nope)
+        if which == "bundled":
+            monkeypatch.setattr(importlib.resources, "files", lambda _package: tmp_path)
+        with pytest.raises(ValueError) as caught:
+            BoardDb.load()
+        assert type(caught.value) is ValueError
+        assert str(caught.value).startswith(f"{bad}: ")
+        assert caught.value.__cause__ is None
+        assert caught.value.__context__ is None
+
+    @pytest.mark.parametrize("problem", ["family", "directory", "boardpart"])
+    def test_load_or_warn_warns_once_and_goes_on_without_the_board_db(
+        self, tmp_path, monkeypatch, caplog, problem: str
+    ):
+        """#263: callers that can do without the Board DB say why it is not used, naming the file at fault."""
+        import logging
+
+        from fabricgate.models.board_db import _load_or_warn
+
+        custom = tmp_path / "custom.yaml"
+        if problem == "family":
+            custom.write_text(_REFUSED_CUSTOM_YAML)
+            reason = f"{custom}: 1 validation error for BoardDbFile\nboards.0.device_family\n"
+        elif problem == "directory":
+            custom.mkdir()
+            reason = f"Is a directory: '{custom}'"
+        else:  # BOARDPART_UNIQUE across files: zcu104's boardpart is in the bundled official.yaml
+            custom.write_text(
+                "version: fabricgate-boarddb/v1\nboards:\n"
+                "  - {board_id: my-board, display_name: Mine, device_family: xczu7ev,"
+                " boardpart: 'xilinx.com:zcu104:part0:1.1'}\n"
+            )
+            reason = "boardpart 'xilinx.com:zcu104:part0:1.1'"
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "nope.yaml")
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
+        with caplog.at_level(logging.WARNING):
+            assert _load_or_warn() is None
+        assert [(r.name, r.levelno) for r in caplog.records] == [("fabricgate.models.board_db", logging.WARNING)]
+        message = caplog.records[0].getMessage()
+        assert message.startswith("The Board DB cannot be loaded, so none of its boards are used: ")
+        assert reason in message
+
+    def test_load_or_warn_is_quiet_with_a_board_db_it_can_load(self, tmp_path, monkeypatch, caplog):
+        import logging
+
+        from fabricgate.models.board_db import _load_or_warn
+
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "nope.yaml")
+        monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", tmp_path / "nope.yaml")
+        with caplog.at_level(logging.WARNING):
+            db = _load_or_warn()
+        assert db is not None
+        assert db.lookup("zcu104") is not None
+        assert caplog.records == []
 
 
 def test_board_db_file_is_public() -> None:

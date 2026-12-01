@@ -19,7 +19,7 @@ CLI にバンドルされる `official.yaml` とユーザーが管理する `cus
 `official.yaml` は CLI パッケージに同梱し、CLI のアップデート時に更新される。
 ネットワーク接続なしで利用可能。`custom.yaml` は存在しない場合はスキップする。
 
-どちらかのファイルが §9 の規則に違反していれば、Board DB 全体を読み込まない（違反したエントリだけを飛ばすことはしない）。そのとき `fabricgate build` はエラー（exit 4、`Board DB load failed: ...`）で止まり、`fabricgate push` は `device_family` の綴りの確認（platform-manifest-schema.md §2.10）を、`fabricgate pull` と `fabricgate watch --platform` はファミリフォールバック（client-behavior.md §6）を、`fabricgate info` はボードの表示名を省く。
+どちらかのファイルが §9 の規則に違反していれば、Board DB 全体を読み込まない（違反したエントリだけを飛ばすことはしない）。エラーは違反したファイルのパスで始まる。そのとき `fabricgate build` はエラー（exit 4、`Board DB load failed: <ファイルのパス>: ...`）で止まり、`fabricgate push` は `device_family` の綴りの確認（platform-manifest-schema.md §2.10）を、`fabricgate pull` と `fabricgate watch --platform` はファミリフォールバック（client-behavior.md §6）を、`fabricgate info` はボードの表示名を省く。省くコマンドは、その旨と理由を stderr に 1 度だけ警告する（`The Board DB cannot be loaded, so none of its boards are used: <ファイルのパス>: ...`）。`--json` の stdout は変わらない。
 
 ## 3. YAML スキーマ
 

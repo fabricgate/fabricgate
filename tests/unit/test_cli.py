@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -219,17 +220,46 @@ _TOO_DEEP = 100_000
 _TOO_DEEP_YAML = "x: " + "[" * _TOO_DEEP + "]" * _TOO_DEEP
 
 
-@pytest.mark.parametrize("custom_text", ["boards: [\n", pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply")])
-def test_info_text_survives_an_unreadable_board_db(monkeypatch, tmp_path, custom_text: str) -> None:
-    """The board name is only a label: a broken custom.yaml leaves it out instead of failing info."""
+@pytest.mark.parametrize(
+    "custom_text",
+    [
+        "boards: [\n",
+        pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply"),
+        # #257 refuses a family not in board ID form (#263).
+        pytest.param(
+            "version: fabricgate-boarddb/v1\nboards:\n"
+            "  - {board_id: my-board, display_name: Mine, device_family: XC7Z020}\n",
+            id="family",
+        ),
+    ],
+)
+def test_info_text_survives_an_unreadable_board_db(monkeypatch, tmp_path, caplog, custom_text: str) -> None:
+    """The board name is only a label: a broken custom.yaml leaves it out instead of failing info, with one warning."""
     broken = tmp_path / "custom.yaml"
     broken.write_text(custom_text)
     monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "none.yaml")
     monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", broken)
     monkeypatch.setattr("fabricgate.cli.commands.info.sdk_api.info", lambda *_a, **_k: _info_with_details())
-    result = CliRunner().invoke(main, ["info", "test-ns/blink:1.0.0"])
+    with caplog.at_level(logging.WARNING):
+        result = CliRunner().invoke(main, ["info", "test-ns/blink:1.0.0"])
     assert result.exit_code == 0, result.output
     assert "    Board:       zcu104\n" in result.output
+    [message] = caplog.messages
+    assert message.startswith(f"The Board DB cannot be loaded, so none of its boards are used: {broken}: ")
+
+
+def test_info_json_does_not_read_the_board_db(monkeypatch, tmp_path, caplog) -> None:
+    """--json has no board names, so a broken custom.yaml changes nothing there: no warning, the same JSON (#263)."""
+    broken = tmp_path / "custom.yaml"
+    broken.write_text("boards: [\n")
+    monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", tmp_path / "none.yaml")
+    monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", broken)
+    monkeypatch.setattr("fabricgate.cli.commands.info.sdk_api.info", lambda *_a, **_k: _info_with_details())
+    with caplog.at_level(logging.WARNING):
+        result = CliRunner().invoke(main, ["--json", "info", "test-ns/blink:1.0.0"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == _info_with_details().model_dump(mode="json")
+    assert caplog.records == []
 
 
 def test_verify_failure_uses_exit_code_3(monkeypatch, tmp_path: Path) -> None:

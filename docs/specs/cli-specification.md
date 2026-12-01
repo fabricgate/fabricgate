@@ -660,7 +660,7 @@ Platforms:
     Artifacts:   blink.bit, blink.dtbo
 ```
 
-Board の括弧内はローカルの Board DB（`official.yaml` / `custom.yaml`）にあるボードの表示名で、見つからない・読めない場合は省く。
+Board の括弧内はローカルの Board DB（`official.yaml` / `custom.yaml`）にあるボードの表示名で、見つからない場合は省く。読めない場合も省き、その旨を stderr に警告する（board-db-schema.md §2）。
 Speed grade・Size・Artifacts は値が無いプラットフォームでは行ごと省く。
 
 `--json` では `platforms[].artifacts[]` にサーバ応答の `filename` / `sha256` / `size` / `source` をそのまま出力する。
