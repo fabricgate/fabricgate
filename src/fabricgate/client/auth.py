@@ -56,6 +56,9 @@ def _try_keyring_delete(registry: str) -> bool:
     try:
         import keyring
 
+        # keyring's null backend "deletes" without an error; logout must not report a removal it did not make.
+        if keyring.get_password(_KEYRING_SERVICE, registry) is None:
+            return False
         keyring.delete_password(_KEYRING_SERVICE, registry)
         return True
     except Exception:
@@ -128,11 +131,12 @@ def load_credentials(registry: str, path: Path | None = None, *, include_env: bo
     return next((creds[key] for key in keys if key in creds), None)
 
 
-def _drop_file_entry(registry: str, file_path: Path) -> None:
+def _drop_file_entry(registry: str, file_path: Path) -> bool:
     creds = _load_creds_file(file_path)
     removed = [key for key in _keys(registry) if creds.pop(key, None) is not None]
     if removed:
         _save_creds_file(creds, file_path)
+    return bool(removed)
 
 
 def save_credentials(cred: Credentials, path: Path | None = None) -> Literal["keyring", "file"]:
@@ -158,19 +162,22 @@ def save_credentials(cred: Credentials, path: Path | None = None) -> Literal["ke
     return "file"
 
 
-def delete_credentials(registry: str, path: Path | None = None) -> None:
+def delete_credentials(registry: str, path: Path | None = None) -> list[Literal["keyring", "file"]]:
     """Remove credentials for *registry* from both the keychain and the file.
 
     Both are cleared because an earlier login may have fallen back to the file;
     leaving that entry would bring the old token back once the keychain is empty.
+    Returns where credentials were removed from (``"keyring"``, ``"file"``), empty if none were saved.
     """
     deleted = [_try_keyring_delete(key) for key in _keys(registry)]
-    deleted_from_keyring = any(deleted)
+    removed: list[Literal["keyring", "file"]] = ["keyring"] if any(deleted) else []
     try:
-        _drop_file_entry(registry, path or _DEFAULT_CRED_PATH)
+        if _drop_file_entry(registry, path or _DEFAULT_CRED_PATH):
+            removed.append("file")
     except (OSError, ValueError):
         # The keychain entry is already gone; an unreadable file must not turn
         # that into a failure (it could not be loaded either).
-        if not deleted_from_keyring:
+        if not removed:
             raise
         _log.debug("credentials file unreadable, keychain entry removed")
+    return removed

@@ -722,9 +722,51 @@ A plain `http://` registry URL whose host is not `localhost`, `127.0.0.0/8` or `
 before any request is sent (exit 3), with the same message as the commands that send a token:
 login would save a token that they all refuse to send to that registry.
 
-There is no `logout` command yet. To remove the credentials saved for a registry (from both the OS
-keychain and `credentials.json`), call the SDK with the registry URL used for the login:
-`python -c "from fabricgate.client import delete_credentials; delete_credentials('<registry URL>')"`.
+To remove the saved credentials, run `fabricgate logout` (§3.6b).
+
+---
+
+### 3.6b `fabricgate logout`
+
+Remove the credentials saved for a registry.
+
+```
+fabricgate logout [--registry <url>]
+```
+
+**Behavior:**
+
+```
+$ fabricgate logout
+
+Logged out of https://registry.fabricgate.dev/api/v1: removed the saved credentials from the OS keychain.
+```
+
+The credentials saved under the registry URL (§3.6; with or without a trailing `/`) are removed from
+both the OS keychain and `~/.fabricgate/credentials.json`, and the message names where they were
+removed from. If none were saved for that URL, it prints `No saved credentials for <url>.` and exits 0.
+With `--json`, stdout carries `{"registry": "<url>", "removed_from": ["keyring", "file"]}`;
+`removed_from` lists where credentials were removed from and is empty when none were saved.
+
+No request is sent to the registry, so logout also removes a login for a registry URL that the
+other commands refuse (plain `http://` to a host that is not the local machine, §3.6).
+
+The token is not revoked at the registry; it stays valid until it expires. In the OpenAPI document,
+`POST /api/v1/oauth/logout` only clears the web session cookies, and `POST /api/v1/oauth/revoke`
+defines neither its request body nor whether revoking the refresh token also ends the access token,
+so logout does not use them. `FABRICGATE_TOKEN` (§3.8) is not affected: commands keep sending it
+until it is unset.
+
+From Python, `fabricgate.client.delete_credentials(registry)` does the same and returns the
+`removed_from` list.
+
+**Exit codes:**
+
+| Code | Condition |
+|------|-----------|
+| 0 | Success, also when no credentials were saved for the registry |
+| 3 | `credentials.json` is damaged and no keychain entry was removed (fix or delete the file) |
+| 4 | `credentials.json` cannot be read or written and no keychain entry was removed |
 
 ---
 

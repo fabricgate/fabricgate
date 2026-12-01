@@ -23,6 +23,7 @@ from fabricgate.models.api.responses import (
 )
 from fabricgate.models.cli import (
     CacheEntry,
+    Credentials,
     DeprecateResult,
     DesignInfo,
     DesignStatsInfo,
@@ -252,6 +253,7 @@ def test_help_shows_global_options_and_commands() -> None:
     assert "verify" in result.output
     assert "info" in result.output
     assert "login" in result.output
+    assert "logout" in result.output
     assert "stats" in result.output
     assert "quota" in result.output
     assert "deprecate" in result.output
@@ -319,7 +321,7 @@ def test_login_sdk_error(monkeypatch) -> None:
 def test_registry_help_says_the_api_prefix_is_required() -> None:
     """--registry needs /api/v1, and the help of both options says so (#148)."""
     runner = CliRunner()
-    for args in (["--help"], ["login", "--help"]):
+    for args in (["--help"], ["login", "--help"], ["logout", "--help"]):
         result = runner.invoke(main, args)
         assert result.exit_code == 0
         assert "including /api/v1" in " ".join(result.output.split())
@@ -336,6 +338,104 @@ def test_login_sdk_error_maps_the_kind(monkeypatch, kind: str, code: int) -> Non
     monkeypatch.setattr("fabricgate.cli.commands.login.sdk_api.login", _fake_login)
     result = CliRunner().invoke(main, ["login"])
     assert result.exit_code == code
+
+
+# ---------------------------------------------------------------------------
+# logout
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def credential_store(monkeypatch, tmp_path: Path) -> tuple[dict[str, str], Path]:
+    """A fake keychain and a credentials file under tmp_path, so logout never touches the real ones."""
+    import keyring
+
+    import fabricgate.client.auth as auth_module
+    from fabricgate.client.registry_client import RegistryClient
+
+    keychain: dict[str, str] = {}
+    monkeypatch.setattr(keyring, "get_password", lambda _svc, user: keychain.get(user))
+    monkeypatch.setattr(keyring, "delete_password", lambda _svc, user: keychain.pop(user))
+    cred_file = tmp_path / "credentials.json"
+    monkeypatch.setattr(auth_module, "_DEFAULT_CRED_PATH", cred_file)
+
+    def _no_request(*_args, **_kwargs):
+        raise AssertionError("logout must not contact the registry")
+
+    monkeypatch.setattr(RegistryClient, "__init__", _no_request)
+    return keychain, cred_file
+
+
+def _stored(registry: str) -> dict[str, object]:
+    return Credentials(
+        registry=registry, token="tok-saved", expires_at=datetime(2030, 1, 1, tzinfo=UTC), scopes=[]
+    ).model_dump(mode="json")
+
+
+def test_logout_removes_a_plain_http_login_from_the_file(credential_store) -> None:
+    """#235: the login that #223 now refuses to send can be removed, and other registries keep theirs."""
+    _keychain, cred_file = credential_store
+    reg = "http://registry.invalid/api/v1"
+    cred_file.write_text(json.dumps({reg: _stored(reg), "https://other.example.com/api/v1": _stored("x")}))
+
+    result = CliRunner().invoke(main, ["--registry", reg, "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert reg in result.output
+    assert "~/.fabricgate/credentials.json" in result.output
+    assert list(json.loads(cred_file.read_text())) == ["https://other.example.com/api/v1"]
+
+
+def test_logout_option_removes_the_keychain_login_saved_without_the_trailing_slash(credential_store) -> None:
+    keychain, cred_file = credential_store
+    keychain["https://r.example.com/api/v1"] = "saved"
+
+    result = CliRunner().invoke(main, ["logout", "--registry", "https://r.example.com/api/v1/"])
+
+    assert result.exit_code == 0, result.output
+    assert "OS keychain" in result.output
+    assert "credentials.json" not in result.output
+    assert keychain == {}
+    assert not cred_file.exists()
+
+
+def test_logout_without_saved_credentials_succeeds(credential_store) -> None:
+    result = CliRunner().invoke(main, ["--registry", "https://r.example.com/api/v1", "logout"])
+    assert result.exit_code == 0, result.output
+    assert "No saved credentials" in result.output
+    assert "https://r.example.com/api/v1" in result.output
+
+
+def test_logout_json_output(credential_store) -> None:
+    keychain, cred_file = credential_store
+    reg = "https://r.example.com/api/v1"
+    keychain[reg] = "saved"
+    cred_file.write_text(json.dumps({reg: _stored(reg)}))
+
+    result = CliRunner().invoke(main, ["--json", "--registry", reg, "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == {"registry": reg, "removed_from": ["keyring", "file"]}
+
+
+@pytest.mark.parametrize(
+    ("contents", "code", "message"),
+    [("{bad", 3, "Fix or delete ~/.fabricgate/credentials.json"), (None, 4, "Cannot remove the saved credentials")],
+)
+def test_logout_reports_a_credentials_file_it_cannot_update(
+    credential_store, contents: str | None, code: int, message: str
+) -> None:
+    _keychain, cred_file = credential_store
+    if contents is None:
+        cred_file.mkdir()  # reading a directory is an OSError
+    else:
+        cred_file.write_text(contents)
+
+    result = CliRunner().invoke(main, ["--registry", "https://r.example.com/api/v1", "logout"])
+
+    assert result.exit_code == code
+    assert message in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
 # ---------------------------------------------------------------------------

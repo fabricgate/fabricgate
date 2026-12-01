@@ -9,6 +9,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Added
+
+- `fabricgate logout [--registry URL]` removes the credentials saved for the registry from the OS keychain and `~/.fabricgate/credentials.json` and says where it removed them from (`--json`: `{"registry": ..., "removed_from": ["keyring", "file"]}`). With nothing saved it says so and exits 0. It sends no request, so it also removes a login for a plain-http registry that the other commands refuse. The token is not revoked at the registry (CLI spec §3.6b). `fabricgate.client.delete_credentials()` now returns where it removed credentials from (`"keyring"`, `"file"`, an empty list for none) instead of `None`, and no longer counts a keychain entry as removed when the keyring backend stores nothing (such as `keyring.backends.null.Keyring`, whose delete succeeds without an entry).
+
 ### Changed
 
 - The client refuses to send a token over plain `http://` to any host but `localhost`, `127.0.0.0/8` and `::1`: a command that would use credentials with such a registry URL exits 3 before it connects. `fabricgate login` (and the SDK's `login()`) is refused the same way before it sends a request, so it no longer saves a token that every other command would then refuse to send. Use an `https://` registry URL. Commands without credentials still accept plain http. A registry URL whose scheme is not `http` or `https` (such as `ws://`, `wss://`, or none) is invalid configuration (exit 3) with or without credentials.
