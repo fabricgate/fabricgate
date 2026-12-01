@@ -1580,7 +1580,7 @@ class _FakeRegistryClientDeprecated(_FakeRegistryClientWithDeps):
                 "published_at": datetime(2026, 3, 17, tzinfo=UTC),
                 "deprecated": True,
                 "deprecation_message": "Use newer version",
-                "successor": "test-ns/blink:2.0.0",
+                "successor": "2.0.0",
             }
         )
 
@@ -2180,10 +2180,10 @@ def test_pull_deprecated_version_warning(
         cache_dir=tmp_path / "cache",
     )
 
-    assert result.deprecated_warning is not None
-    assert "deprecated" in result.deprecated_warning
-    assert "test-ns/blink:2.0.0" in result.deprecated_warning
-    assert "Use newer version" in result.deprecated_warning
+    # The registry returns a bare successor version; the warning names it as a design ref.
+    assert result.deprecated_warning == (
+        "test-ns/blink:1.0.0 is deprecated. Use test-ns/blink:2.0.0 instead. Use newer version"
+    )
 
 
 class _FakeRegistryClientYanked(_FakeRegistryClientWithDeps):
@@ -4400,7 +4400,14 @@ def test_push_registry_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     assert exc_info.value.code == ExitKind.INVALID
 
 
-def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+# A successor that is not a bare version (a registry that sends a design ref) is shown as it is.
+@pytest.mark.parametrize(
+    ("successor", "shown"),
+    [("2.0.0", "test-ns/blink:2.0.0"), ("other-ns/blink-v2:1.0.0", "other-ns/blink-v2:1.0.0")],
+)
+def test_pull_deprecated_with_successor_and_message(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, successor: str, shown: str
+) -> None:
 
     class _DeprecatedDetailClient(_FakeRegistryClientWithDeps):
         def get_version(self, namespace, design, version):
@@ -4409,7 +4416,7 @@ def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPa
                 update={
                     "deprecated": True,
                     "deprecation_message": "Use v2.0.0 instead.",
-                    "successor": "test-ns/blink:2.0.0",
+                    "successor": successor,
                 }
             )
 
@@ -4422,7 +4429,7 @@ def test_pull_deprecated_with_successor_and_message(monkeypatch: pytest.MonkeyPa
         platform="xc7z020/pynq",
         registry="http://test",
     )
-    assert result.deprecated_warning is not None
+    assert result.deprecated_warning == f"test-ns/blink:1.0.0 is deprecated. Use {shown} instead. Use v2.0.0 instead."
 
 
 def test_verify_invalid_artifact_path(tmp_path: Path) -> None:
