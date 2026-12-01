@@ -38,6 +38,16 @@ _FAKE_DIGEST = "sha256:aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdda
 
 
 class TestConfig:
+    @pytest.fixture(autouse=True)
+    def _no_fg_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """#215: a developer's FG_* overrides must not leak into default/file checks.
+
+        Only this class clears them: elsewhere an unreachable FG_REGISTRY keeps a test
+        that forgets its fake transport away from the real registry.
+        """
+        for name in ("FG_REGISTRY", "FG_PLATFORM", "FG_CACHE_DIR"):
+            monkeypatch.delenv(name, raising=False)
+
     def test_load_config_defaults(self, tmp_path: Path) -> None:
         cfg = config.load_config(tmp_path / "non-existent.yaml")
         assert cfg.registry == "https://registry.fabricgate.dev/api/v1"
