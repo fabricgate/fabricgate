@@ -4517,6 +4517,42 @@ def test_webhook_create_rejects_a_bad_url_with_exit_3(url: str, message: str) ->
     assert message in result.stderr
 
 
+@pytest.mark.parametrize(
+    ("token_body", "code", "message"),
+    [
+        # Deep enough for json to raise RecursionError on Python 3.11 to 3.13.
+        (b"[" * 50_000, 4, "Unexpected response from the registry"),
+        (json.dumps({"access_token": "at", "expires_in": 10**30}).encode(), 3, "expires_in"),
+    ],
+    ids=["too-deep", "huge-expires-in"],
+)
+def test_login_reports_an_unreadable_token_response(monkeypatch, token_body: bytes, code: int, message: str) -> None:
+    """#246: a RecursionError / OverflowError from the token response is an error message and exit code."""
+    import httpx2
+
+    import fabricgate.sdk.auth as sdk_auth
+    from fabricgate.client.registry_client import RegistryClient
+
+    device = {"device_code": "D", "user_code": "U", "verification_uri": "https://x/d", "interval": 1}
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/oauth/device_authorization"):
+            return httpx2.Response(200, json=device)
+        return httpx2.Response(200, content=token_body, headers={"Content-Type": "application/json"})
+
+    class _MockTransportClient(RegistryClient):
+        def __init__(self, base_url: str, token: str | None = None, **kwargs) -> None:
+            super().__init__(base_url=base_url, token=token, **kwargs)
+            self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(_handler))
+
+    monkeypatch.setattr(sdk_auth, "RegistryClient", _MockTransportClient)
+    monkeypatch.setattr(sdk_auth.time, "sleep", lambda _seconds: None)
+    result = CliRunner().invoke(main, ["login", "--registry", _CLOSED["FG_REGISTRY"]], env=_CLOSED)
+    assert result.exit_code == code, result.output
+    assert message in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
 # ---------------------------------------------------------------------------
 # search --limit (#160)
 # ---------------------------------------------------------------------------

@@ -11,7 +11,7 @@ import httpx2
 import pytest
 from pydantic import BaseModel, ValidationError
 
-from fabricgate.client.registry_client import NetworkError, RegistryClient, RegistryError
+from fabricgate.client.registry_client import IncompatibleResponseError, NetworkError, RegistryClient, RegistryError
 from fabricgate.models.api.requests import ApiKeyCreateRequest, DeprecateRequest, YankRequest
 
 _NOW = datetime.now(tz=UTC).isoformat()
@@ -2166,15 +2166,42 @@ def test_a_rejected_response_is_described_by_field_error_type_and_size(body: byt
     assert str(exc_info.value).startswith(message)
 
 
+# Deep enough for json to raise RecursionError on Python 3.11 to 3.13, and within the 64 KiB read of an error body.
+_TOO_DEEP = b'{"t": "' + _SECRET.encode() + b'", "a": ' + b"[" * 50_000
+
+
 def test_an_error_body_that_cannot_be_read_leaves_no_secret_in_the_exception() -> None:
     """The OAuth fallback reads an error body the envelope check rejected; what it raises must not chain that check.
 
-    Nested past the recursion limit, the body makes json raise a RecursionError (not a ValueError), which is not
-    turned into a RegistryError yet.
+    Nested past the recursion limit, the body makes json raise a RecursionError (not a ValueError): like any other
+    error body that is not JSON, it becomes a RegistryError with the HTTP status.
     """
-    body = b'{"t": "' + _SECRET.encode() + b'", "a": ' + b"[" * 3000
-    with pytest.raises((RecursionError, RegistryError)) as exc_info:
-        _make_client(_transport(400, body)).token_exchange(grant_type="g")
+    with pytest.raises(RegistryError) as exc_info:
+        _make_client(_transport(400, _TOO_DEEP)).token_exchange(grant_type="g")
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.error is not None
+    assert exc_info.value.error.error.code == "HTTP_400"
+    _assert_secret_absent(exc_info.value)
+
+
+@pytest.mark.parametrize("call", [_token, _api_key, lambda c: c.device_authorization()])
+def test_a_response_nested_too_deeply_is_not_json(call) -> None:
+    """json raises a RecursionError, not a ValueError, for it; it is reported like any other body that is not JSON."""
+    with pytest.raises(NetworkError, match="Unexpected response from the registry") as exc_info:
+        call(_make_client(_transport(200, _TOO_DEEP)))
+    _assert_secret_absent(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    "expires_in",
+    [-1, 10**12, 10**30, "3600", 3600.5, True],
+    ids=["negative", "past-year-9999", "past-timedelta", "string", "fraction", "bool"],
+)
+def test_an_unusable_expires_in_is_an_incompatible_response(expires_in: object) -> None:
+    """A lifetime that is negative, too large for a datetime or not an integer is rejected; the token is not quoted."""
+    body = {"access_token": _SECRET, "expires_in": expires_in, "token_type": "Bearer"}
+    with pytest.raises(IncompatibleResponseError, match="expires_in") as exc_info:
+        _make_client(_transport(200, body)).token_exchange(grant_type="g")
     _assert_secret_absent(exc_info.value)
 
 
