@@ -702,6 +702,33 @@ def test_push_yes_refuses_what_one_board_override_cannot_promote(monkeypatch, tm
     assert message in result.output + result.stderr_bytes.decode()
 
 
+@pytest.mark.parametrize(
+    ("args", "tty", "stdin", "promoted"),
+    [([], False, None, False), ([], True, "y\n", True), (["--yes"], False, None, True)],
+    ids=["non-tty-hint", "tty-prompt", "yes"],
+)
+def test_push_promotion_messages_sanitize_device_family(monkeypatch, tmp_path, args, tty, stdin, promoted) -> None:
+    """A hand-written manifest's device_family reaches the terminal only through sanitize() (#220)."""
+    from fabricgate.cli.formatting import sanitize
+
+    captured_kwargs: dict = {}
+    info = _PlatformInfo(board_id="custom-xczu7ev", runtime="pynq", device_family=_EVIL, design_portability="axi-only")
+    monkeypatch.setattr(
+        "fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **kw: captured_kwargs.update(kw) or _PUSH_RESULT
+    )
+    monkeypatch.setattr("fabricgate.cli.commands.push._detect_platforms", lambda _: [info])
+    monkeypatch.setattr("fabricgate.cli.commands.push._is_tty", lambda: tty)
+
+    result = CliRunner().invoke(main, ["push", str(tmp_path), *args], input=stdin)
+
+    assert result.exit_code == 0, result.output
+    shown = result.output + result.stderr
+    assert f"generic-{sanitize(_EVIL)}/pynq" in shown
+    assert not any(control in shown for control in _CONTROLS)
+    # Only the text is sanitized; the SDK still gets the manifest's value (and refuses it).
+    assert captured_kwargs.get("board_override") == (f"generic-{_EVIL}" if promoted else None)
+
+
 # ---------------------------------------------------------------------------
 # push — direct helper tests (_is_tty, _detect_platforms)
 # ---------------------------------------------------------------------------
