@@ -9,6 +9,8 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-01
+
 ### Security
 
 - Error messages no longer quote the token from a damaged `~/.fabricgate/credentials.json` (GHSA-2h78-j6cq-3mh7). When an entry did not have the expected shape (a field missing or of the wrong type, an unknown field, an entry that is not an object), the commands that read stored credentials (`push`, `yank`, `deprecate`, `list --remote`, `quota`, `token`, `webhook`) and `fabricgate login`, when it saves to that file, exited 3 with pydantic's validation error, which quotes the entry, so the stored token, or most of it, reached stderr. The message now names only the fields and the kinds of error, for example `an entry in the credentials file is not valid (expires_at: missing, scopes: missing)`. A file that is not JSON or not UTF-8 is reported with the position only (`the credentials file is not JSON (line 1, column 75)`, `the credentials file is not UTF-8 (byte 88)`): its message did not quote the file before either, but the `json.JSONDecodeError` or `UnicodeDecodeError` behind it kept the whole file, token included (`doc`, `object`). `fabricgate.client.load_credentials()`, `save_credentials()` and `delete_credentials()` now raise a plain `ValueError` in all these cases, instead of pydantic's `ValidationError`, `json.JSONDecodeError` or `UnicodeDecodeError` (all `ValueError` subclasses), and without any of them as its cause or context, so neither a traceback nor code that inspects the exception finds the token; code that catches one of these subclasses from them must catch `ValueError` instead. `fabricgate logout` already left the entry out. No API or schema change.
