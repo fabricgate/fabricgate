@@ -2890,6 +2890,27 @@ class TestBoardDbSchema:
         assert db.lookup("zcu104") is not None
         assert caplog.records == []
 
+    def test_default_load_is_isolated_from_home_board_db(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """#275: tests must not read ~/.fabricgate/board-db/ even when HOME has broken YAML."""
+        from fabricgate.models import board_db
+
+        # Verify the autouse fixture points defaults away from the real user board-db dir.
+        real_user_dir = Path.home() / ".fabricgate" / "board-db"
+        assert board_db._DEFAULT_OFFICIAL.parent != real_user_dir
+        assert board_db._DEFAULT_CUSTOM.parent != real_user_dir
+
+        # Even if HOME points to a directory with corrupt custom.yaml and official.yaml,
+        # BoardDb.load() must remain unaffected and load the bundled official.yaml.
+        user_dir = tmp_path / ".fabricgate" / "board-db"
+        user_dir.mkdir(parents=True)
+        (user_dir / "custom.yaml").write_text("boards: [unclosed\n", encoding="utf-8")
+        (user_dir / "official.yaml").write_text("boards: [unclosed\n", encoding="utf-8")
+        monkeypatch.setenv("HOME", str(tmp_path))
+
+        db = board_db.BoardDb.load()
+        assert db.lookup("zcu104") is not None
+        assert db.lookup("pynq-z2") is not None
+
 
 def test_board_db_file_is_public() -> None:
     from fabricgate.models.board_db import BoardDbFile
