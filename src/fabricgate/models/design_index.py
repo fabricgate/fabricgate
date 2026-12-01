@@ -15,6 +15,7 @@ from fabricgate.models.common import (
     SpdxExpression,
     SpeedGrade,
     find_unknown_spdx_ids,
+    load_yaml,
     reject_unsafe_html,
 )
 from fabricgate.models.platform_manifest import ShellDependency
@@ -105,7 +106,5 @@ class DesignIndex(FabricGateModel):
     @classmethod
     def from_yaml(cls, content: str) -> DesignIndex:
         """Parse a Design Index from YAML."""
-        import yaml
-
-        data = yaml.safe_load(content)
+        data = load_yaml(content)
         return cls.model_validate(data)

@@ -8,6 +8,7 @@ from pathlib import Path
 import yaml
 
 from fabricgate.models.cli import RegistryConfig
+from fabricgate.models.common import load_yaml
 
 _DEFAULT_CONFIG_DIR = Path.home() / ".fabricgate"
 _DEFAULT_CONFIG_FILE = _DEFAULT_CONFIG_DIR / "config.yaml"
@@ -34,7 +35,7 @@ def load_config(path: Path | None = None) -> RegistryConfig:
     data: dict[str, object] = {}
     if config_path.exists():
         text = config_path.read_text(encoding="utf-8")
-        loaded = yaml.safe_load(text)
+        loaded = load_yaml(text)
         if loaded is not None:
             if not isinstance(loaded, dict):
                 raise ValueError(f"{config_path} must be a mapping of settings, got {type(loaded).__name__}")

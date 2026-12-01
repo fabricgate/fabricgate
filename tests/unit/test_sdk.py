@@ -5078,7 +5078,14 @@ def test_push_validation_error_from_index_load(tmp_path: Path) -> None:
     assert exc_info.value.code == ExitKind.INVALID
 
 
-@pytest.mark.parametrize("index_text", ["platforms: [", "- just\n- a list\n"])
+# Far deeper than PyYAML (about 500 levels) and json (1000 on 3.11, 10000 on 3.12 and 3.13) recurse (#248).
+_TOO_DEEP = 100_000
+_TOO_DEEP_YAML = "x: " + "[" * _TOO_DEEP + "]" * _TOO_DEEP
+
+
+@pytest.mark.parametrize(
+    "index_text", ["platforms: [", "- just\n- a list\n", pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply")]
+)
 def test_push_reports_a_broken_index_yaml(tmp_path: Path, index_text: str) -> None:
     """#69: a YAML syntax error or a non-mapping index is INVALID, not a traceback."""
     (tmp_path / "fabricgate-index.yaml").write_text(index_text)
@@ -5087,15 +5094,67 @@ def test_push_reports_a_broken_index_yaml(tmp_path: Path, index_text: str) -> No
     assert exc_info.value.code == ExitKind.INVALID
 
 
-def test_push_reports_a_broken_platform_manifest(tmp_path: Path) -> None:
+@pytest.mark.parametrize("manifest_text", ["runtime: [", pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply")])
+def test_push_reports_a_broken_platform_manifest(tmp_path: Path, manifest_text: str) -> None:
     _write_push_project(tmp_path)
-    (tmp_path / "xc7z020" / "pynq" / "manifest.yaml").write_text("schema: fabricgate-platform/v1\nruntime: [")
+    (tmp_path / "xc7z020" / "pynq" / "manifest.yaml").write_text(f"schema: fabricgate-platform/v1\n{manifest_text}")
     with pytest.raises(sdk_api.SDKError) as exc_info:
         sdk_api.push(tmp_path, token="tok", registry="http://test")
     assert exc_info.value.code == ExitKind.INVALID
 
 
-@pytest.mark.parametrize("manifest_text", ["schema: nope\n", "runtime: ["])
+def test_push_reports_an_index_too_deep_to_write_back(tmp_path: Path) -> None:
+    """#248: dumping takes more stack per level than loading, so an index push can read may still be too deep."""
+    import yaml
+
+    _write_push_project(tmp_path)
+    index_path = tmp_path / "fabricgate-index.yaml"
+    deep = "[" * 380 + "]" * 380
+    index_path.write_text(f"{index_path.read_text()}\nx: {deep}\n")
+    assert yaml.safe_load(index_path.read_text())  # the error below comes from writing the digests back
+    with pytest.raises(sdk_api.SDKError, match="Design Index is nested too deeply") as exc_info:
+        sdk_api.push(tmp_path, token="tok", registry="http://test")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize(
+    ("promote", "message"),
+    [
+        pytest.param(False, "xc7z020/pynq/manifest.yaml is nested too deeply to rewrite", id="filling-sha256"),
+        pytest.param(True, "manifest of custom-xczu7ev/pynq is nested too deeply to rewrite", id="promoting"),
+    ],
+)
+def test_push_reports_a_manifest_too_deep_to_write_back(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, promote: bool, message: str
+) -> None:
+    """#248: like the index, a manifest push can read may be too deep to rewrite with its sha256 or promoted board."""
+    import yaml
+
+    push_module = importlib.import_module("fabricgate.sdk.designs.push")
+    monkeypatch.setattr(push_module, "RegistryClient", lambda *_a, **_kw: pytest.fail("contacted the registry"))
+    if promote:
+        # No placeholder sha256, so only the promotion rewrites the manifest.
+        _write_push_project_custom_board(tmp_path)
+        manifest_path = tmp_path / "custom-xczu7ev" / "pynq" / "manifest.yaml"
+    else:
+        _write_push_project(tmp_path, placeholder_digest=True, placeholder_artifact_sha=True)
+        manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    deep = "[" * 380 + "]" * 380
+    manifest_path.write_text(f"{manifest_path.read_text()}\nx: {deep}\n")
+    assert yaml.safe_load(manifest_path.read_text())  # the error below comes from writing the manifest back
+    with pytest.raises(sdk_api.SDKError, match=message) as exc_info:
+        sdk_api.push(
+            tmp_path,
+            token="unused",
+            board_override="generic-xczu7ev" if promote else None,
+            registry="http://127.0.0.1:9/api/v1",
+        )
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize(
+    "manifest_text", ["schema: nope\n", "runtime: [", pytest.param(_TOO_DEEP_YAML, id="nested-too-deeply")]
+)
 def test_verify_reports_a_broken_manifest(tmp_path: Path, manifest_text: str) -> None:
     (tmp_path / "manifest.yaml").write_text(manifest_text)
     with pytest.raises(sdk_api.SDKError, match="Invalid manifest") as exc_info:
@@ -5148,6 +5207,14 @@ _DAMAGED_CREDENTIALS = {
     "not-utf8": json.dumps(
         {_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN, "note": "caf\xe9"}}, ensure_ascii=False
     ).encode("latin-1"),
+    # json's RecursionError has the file in its frames.
+    "nested-too-deeply": (
+        json.dumps({_LEAK_REGISTRY: {**_LEAK_ENTRY, "token": _LEAK_TOKEN}})[:-2]
+        + ', "x": '
+        + "[" * _TOO_DEEP
+        + "]" * _TOO_DEEP
+        + "}}"
+    ).encode(),
 }
 _STORE_CALLS = {
     "token_list": lambda: sdk_api.token_list(registry=_LEAK_REGISTRY),
@@ -5199,6 +5266,7 @@ def test_a_damaged_credentials_file_does_not_put_the_token_in_the_error(
             chain.append(exc)
             pending += [exc.__cause__, exc.__context__]
     for exc in chain:
+        assert not isinstance(exc, RecursionError)  # its traceback holds the file
         # vars() holds JSONDecodeError.doc; a UnicodeDecodeError keeps the file in args and object.
         kept = repr((str(exc), exc.args, vars(exc), getattr(exc, "object", None)))
         assert _LEAK_TOKEN[:8] not in kept, type(exc).__name__
@@ -6940,6 +7008,34 @@ def test_pull_reports_a_manifest_it_cannot_read_with_exit_3(monkeypatch: pytest.
     with pytest.raises(sdk_api.SDKError, match="Invalid platform manifest from the registry") as exc_info:
         sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, cache_dir=None)
     assert exc_info.value.code == ExitKind.INVALID
+
+
+class _TooDeepManifestClient(_FakeRegistryClientWithDeps):
+    def get_platform_manifest_bytes(self, *_a):
+        # The marker would show if the error quoted the manifest.
+        return f"note: {_LEAK_TOKEN}\n{_TOO_DEEP_YAML}\n".encode()
+
+
+def test_pull_reports_a_manifest_nested_too_deeply_with_exit_3(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#248: like any manifest pull cannot read, without the manifest or the RecursionError in the error."""
+    import traceback
+
+    _patch_all_rc(monkeypatch, _TooDeepManifestClient)
+    with pytest.raises(sdk_api.SDKError, match="Invalid platform manifest from the registry") as exc_info:
+        sdk_api.pull(
+            "test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, cache_dir=None, registry=_LEAK_REGISTRY
+        )
+    assert exc_info.value.code == ExitKind.INVALID
+    assert _LEAK_TOKEN[:8] not in "".join(traceback.format_exception(exc_info.value))
+    chain: list[BaseException] = []
+    pending: list[BaseException | None] = [exc_info.value]
+    while pending:
+        exc = pending.pop()
+        if exc is not None and exc not in chain:
+            chain.append(exc)
+            pending += [exc.__cause__, exc.__context__]
+    assert not any(isinstance(exc, RecursionError) for exc in chain)  # its traceback holds the manifest
+    assert not any(_LEAK_TOKEN[:8] in repr((exc.args, vars(exc))) for exc in chain)
 
 
 class _LongSummaryClient(_FakeRegistryClientWithDeps):

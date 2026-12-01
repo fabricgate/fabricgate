@@ -2994,3 +2994,13 @@ class TestNamespaceUpdateRequest:
 
         with pytest.raises(ValidationError):
             NamespaceUpdateRequest.model_validate(body)
+
+
+@pytest.mark.parametrize("parse", [parse_platform_manifest, DesignIndex.from_yaml])
+def test_yaml_nested_too_deeply_is_a_yaml_error(parse) -> None:
+    """#248: reported like any YAML the client cannot read, with no RecursionError (its frames hold the input)."""
+    deep = 100_000  # far deeper than PyYAML recurses (about 500 levels)
+    with pytest.raises(yaml.YAMLError, match="nested too deeply") as exc_info:
+        parse("x: " + "[" * deep + "]" * deep)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None

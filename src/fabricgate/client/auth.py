@@ -117,7 +117,10 @@ def _read_json(path: Path) -> object:
         problem = f"the credentials file is not UTF-8 (byte {exc.start})"
     except json.JSONDecodeError as exc:
         problem = f"the credentials file is not JSON (line {exc.lineno}, column {exc.colno})"
-    # Raised outside the except blocks: UnicodeDecodeError.object and JSONDecodeError.doc hold the whole file.
+    except RecursionError:
+        problem = "the credentials file is nested too deeply"
+    # Raised outside the except blocks: UnicodeDecodeError.object and JSONDecodeError.doc hold the whole file,
+    # and a RecursionError's frames hold it too.
     raise ValueError(problem)
 
 
