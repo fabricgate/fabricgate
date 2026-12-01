@@ -9,7 +9,7 @@
 
 FabricGate is a package registry for FPGA designs (bitstreams plus the metadata a runtime needs to load them). This repository contains the client side: the `fabricgate` CLI, the Python SDK, the shared data models, and the public API contracts. The hosted registry lives at `https://registry.fabricgate.dev`.
 
-> **Status: pre-1.0.** The registry lists a reference design and an index of community PYNQ overlays. Interfaces marked *stable* in `docs/specs/` are kept backward compatible; everything else may still change before 1.0.
+> **Status: pre-1.0.** The registry lists a reference design and an index of community PYNQ overlays. Interfaces may still change before 1.0; every change to the public contracts, breaking ones included, is recorded in `docs/contracts/CHANGELOG.md`.
 
 ## Install
 
@@ -17,7 +17,7 @@ FabricGate is a package registry for FPGA designs (bitstreams plus the metadata 
 pip install fabricgate
 ```
 
-Python 3.11 or newer. `fgate` is installed as a short alias of `fabricgate`.
+Python 3.11 or newer. `fgate` is installed as a short alias of `fabricgate`. To keep the CLI out of your project's environment, `uv tool install fabricgate` works too.
 
 HTTPS certificates are verified against the operating system's trust store, not a bundled `certifi` list. If `SSL_CERT_FILE` or `SSL_CERT_DIR` is set, that CA bundle is used instead. A minimal container image may ship without system CA certificates; install them (for example the `ca-certificates` package) or point `SSL_CERT_FILE` at a bundle.
 
@@ -34,7 +34,7 @@ fabricgate pull fabricgate/hello:1.0.0 --platform tangnano9k/programmer
 openFPGALoader -b tangnano9k hello-1.0.0/hello.fs
 ```
 
-`fabricgate/hello` is the reference design, an LED counter for the Sipeed Tang Nano 9K; FabricGate does not write to the board itself. For a PYNQ board, pull with a platform such as `pynq-z2/pynq` and load the `.bit` with `pynq.Overlay`. Run `fabricgate search` to see what is published. The `--platform` value is `<board>/<runtime>`; run `fabricgate pull --help` for the resolution rules, including the `generic-<device>` fallback.
+`fabricgate/hello` is the reference design, an LED counter for the Sipeed Tang Nano 9K; FabricGate does not write to the board itself. For a PYNQ board, pull with a platform such as `pynq-z2/pynq` and load the `.bit` with `pynq.Overlay`. Run `fabricgate search` to see what is published. The `--platform` value is `<board>/<runtime>`; the resolution rules, including the `generic-<device>` fallback, are in section 6 of `docs/specs/client-behavior.md`.
 
 ## What the CLI can do
 
@@ -46,6 +46,14 @@ openFPGALoader -b tangnano9k hello-1.0.0/hello.fs
 | `login`, `logout`, `token`, `quota`, `webhook`, `license-check` | account, automation and policy helpers |
 
 `fabricgate --json` gives machine-readable output for every command.
+
+The global options `--registry`, `--platform` and `--cache-dir` (given before the command, as in `fabricgate --registry <url> pull ...`) can also be set in the environment:
+
+| Option | Environment variable | Default |
+|---|---|---|
+| `--registry` | `FG_REGISTRY` | `https://registry.fabricgate.dev/api/v1` (the base URL includes the `/api/v1` prefix) |
+| `--platform` | `FG_PLATFORM` | none |
+| `--cache-dir` | `FG_CACHE_DIR` | `~/.fabricgate/cache` |
 
 ### Publishing from CI
 
@@ -89,10 +97,12 @@ The bundled Board DB (`src/fabricgate/data/board-db/official.yaml`) currently kn
 | `tangnano20k` | gw2a-18c | `nanopynq`, `programmer` |
 | `tangmega138kpro` | gw5ast-138c | `nanopynq`, `programmer` |
 | `shrike-lite` | slg47910 | `programmer` |
-| `pico-ice` | iCE40UP5K | `nanopynq` (Phase 3, forward reference) |
+| `pico-ice` | iCE40UP5K | `nanopynq` (a Board DB entry only; nanopynq does not drive this board yet) |
 | `generic-xc7z020`, `generic-xczu7ev` | — | device-level fallback for boards not yet listed |
 
 A board that is not in this table still works when a design publishes that exact `<board>/<runtime>` platform; only automatic `device_family` lookup in `fabricgate build` and the `generic-<device>` fallback need the board to be listed. Adding a board is a data change; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+The `nanopynq` runtime is for small boards that [nanopynq](https://github.com/fabricgate/nanopynq) drives from a host PC over USB: the Sipeed Tang Nano 4K, 9K and 20K and the Tang Mega 138K Pro. A `nanopynq` platform carries the bitstream and a `.npq` design file, which nanopynq reads; `fabricgate push` only checks a few of its fields before sending it (see `docs/contracts/CHANGELOG.md`, 0.7.0).
 
 ## SDK
 
@@ -117,7 +127,7 @@ Specifications for the CLI, client behaviour and data formats are in `docs/specs
 
 ## Self-hosting and the registry implementation
 
-The registry server is operated as a hosted service and its implementation is not published at this stage (see `docs/specs/` for the distribution policy summary in `client-behavior.md`). Everything a client needs to interoperate — API, schemas, error formats — is in this repository, so alternative implementations are possible.
+The registry server is operated as a hosted service and its implementation is not published at this stage. Everything a client needs to interoperate — API, schemas, error formats — is in this repository, so alternative implementations are possible.
 
 ## Contributing, security, license
 
