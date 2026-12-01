@@ -629,8 +629,15 @@ def pull_design(
     deprecated_warning: str | None = None
     if version_detail.deprecated:
         msg = f"{version_detail.name}:{version_detail.version} is deprecated."
-        if version_detail.successor:
-            msg += f" Use {version_detail.successor} instead."
+        successor = version_detail.successor
+        if successor:
+            # The API's successor is a version of this design; show it as a ref the next pull can take.
+            # The response field is a plain str, so a value that is not a version is shown as it is.
+            try:
+                successor = f"{version_detail.name}:{_SEMVER_ADAPTER.validate_python(successor)}"
+            except ValidationError:
+                pass
+            msg += f" Use {successor} instead."
         if version_detail.deprecation_message:
             msg += f" {version_detail.deprecation_message}"
         deprecated_warning = msg

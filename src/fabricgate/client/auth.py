@@ -40,12 +40,13 @@ def _try_keyring_save(cred: Credentials) -> bool:
     try:
         import keyring
 
-        keyring.set_password(
-            _KEYRING_SERVICE,
-            _keys(cred.registry)[0],
-            cred.model_dump_json(),
-        )
-        return True
+        key, value = _keys(cred.registry)[0], cred.model_dump_json()
+        keyring.set_password(_KEYRING_SERVICE, key, value)
+        # Backends such as keyring's null backend accept the call and store nothing.
+        if keyring.get_password(_KEYRING_SERVICE, key) == value:
+            return True
+        _log.debug("keyring did not keep the credentials, falling back to file")
+        return False
     except Exception:
         _log.debug("keyring unavailable, falling back to file")
     return False
