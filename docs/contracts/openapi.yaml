@@ -247,7 +247,14 @@ paths:
         \ host is rejected with 400. Send\n  either this or ``artifact:{filename}``\
         \ for a file, not both\n- ``platform:{board_id}/{runtime}:attestation:{bundle}``\
         \ (optional): the cosign\n  bundle that signs the platform manifest (``attestation.bundle``);\
-        \ stored like an\n  inline artifact and served from ``artifacts/{bundle}``"
+        \ stored like an\n  inline artifact and served from ``artifacts/{bundle}``\n\
+        \nSend only the parts above. A part whose name has no known kind is rejected\
+        \ with 400\n(``INVALID_REQUEST``), not ignored.\n\nLimits, past which the\
+        \ request is rejected with 413 (``PAYLOAD_TOO_LARGE``):\n- an artifact sent\
+        \ as an ``artifact:`` part, or uploaded beforehand through\n  ``POST .../designs/{design}/uploads``:\
+        \ 256 MB\n- the README: 1 MB\n- an attestation bundle: 1 MB\n- the Design\
+        \ Index, and each Platform Manifest: 256 KiB\n- the whole request: 512 MB\n\
+        - 64 parts"
       operationId: publish_version_api_v1_namespaces__namespace__designs__design__versions__version__post
       parameters:
       - name: namespace
@@ -680,7 +687,13 @@ paths:
         \ host is rejected with 400. Send either this or\n  ``artifact:{filename}``\
         \ for a file, not both\n- ``attestation:{bundle}`` (optional): the cosign\
         \ bundle that signs the platform\n  manifest (``attestation.bundle``); stored\
-        \ like an inline artifact and served from\n  ``artifacts/{bundle}``"
+        \ like an inline artifact and served from\n  ``artifacts/{bundle}``\n\nSend\
+        \ only the parts above. A part whose name has no known kind is rejected with\
+        \ 400\n(``INVALID_REQUEST``), not ignored.\n\nLimits, past which the request\
+        \ is rejected with 413 (``PAYLOAD_TOO_LARGE``):\n- an artifact sent as an\
+        \ ``artifact:`` part, or uploaded beforehand through\n  ``POST .../designs/{design}/uploads``:\
+        \ 256 MB\n- an attestation bundle: 1 MB\n- the Platform Manifest: 256 KiB\n\
+        - the whole request: 512 MB\n- 64 parts"
       operationId: add_platform_api_v1_namespaces__namespace__designs__design__versions__version__platforms__board_id___runtime__post
       parameters:
       - name: namespace
