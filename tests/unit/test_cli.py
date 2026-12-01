@@ -420,7 +420,12 @@ def test_logout_json_output(credential_store) -> None:
 
 @pytest.mark.parametrize(
     ("contents", "code", "message"),
-    [("{bad", 3, "Fix or delete ~/.fabricgate/credentials.json"), (None, 4, "Cannot remove the saved credentials")],
+    [
+        ("{bad", 3, "Fix or delete ~/.fabricgate/credentials.json"),
+        # pydantic's message would quote the entry, token included.
+        ('{"https://other.example.com/api/v1": {"token": "tok-SECRET"}}', 3, "Fix or delete"),
+        (None, 4, "Cannot remove the saved credentials"),
+    ],
 )
 def test_logout_reports_a_credentials_file_it_cannot_update(
     credential_store, contents: str | None, code: int, message: str
@@ -435,7 +440,27 @@ def test_logout_reports_a_credentials_file_it_cannot_update(
 
     assert result.exit_code == code
     assert message in result.output
+    assert "tok-SECRET" not in result.output
     assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
+def test_logout_reports_a_keychain_entry_it_could_not_remove(monkeypatch, credential_store) -> None:
+    """#235: a locked keychain must not turn into "No saved credentials" with the token still there."""
+    import keyring
+    from keyring.errors import PasswordDeleteError
+
+    keychain, _cred_file = credential_store
+    keychain["https://r.example.com/api/v1"] = "saved"
+
+    def _locked(_svc, _user):
+        raise PasswordDeleteError("locked")
+
+    monkeypatch.setattr(keyring, "delete_password", _locked)
+    result = CliRunner().invoke(main, ["--registry", "https://r.example.com/api/v1", "logout"])
+
+    assert result.exit_code == 4
+    assert "keychain" in result.output
+    assert "No saved credentials" not in result.output
 
 
 # ---------------------------------------------------------------------------

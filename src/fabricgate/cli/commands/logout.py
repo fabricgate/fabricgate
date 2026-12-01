@@ -30,9 +30,11 @@ def logout_cmd(obj: dict[str, object], registry: str | None) -> None:
     # Nothing is sent, so a login for a registry the other commands refuse (plain http, #223) can be removed too.
     try:
         removed = delete_credentials(reg)
-    except ValueError as exc:
+    except ValueError:
+        # Not {exc}: pydantic's message quotes the stored entries, tokens included.
         click.echo(
-            sanitize_lines(f"Cannot update stored credentials: {exc}. Fix or delete ~/.fabricgate/credentials.json."),
+            "Cannot update stored credentials: ~/.fabricgate/credentials.json is damaged. "
+            "Fix or delete ~/.fabricgate/credentials.json.",
             err=True,
         )
         exit_with(FailureKind.INVALID)

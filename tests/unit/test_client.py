@@ -183,6 +183,23 @@ class TestAuth:
         assert delete_credentials("https://r.example.com", p) == ["keyring"]
         assert p.read_text(encoding="utf-8") == "{bad"
 
+    def test_delete_raises_when_the_file_cannot_be_rewritten(
+        self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """#235: unlike an unreadable file, one that keeps its entry would give the token to the next command."""
+        import fabricgate.client.auth as auth_module
+
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred(), p)
+        monkeypatch.setattr(auth_module, "_try_keyring_delete", lambda _registry: True)
+
+        def _read_only(_creds: object, _path: Path) -> None:
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(auth_module, "_save_creds_file", _read_only)
+        with pytest.raises(OSError):
+            delete_credentials("https://r.example.com", p)
+
     def test_delete_without_keyring_still_reports_corrupt_file(self, tmp_path: Path, file_credentials: None) -> None:
         p = tmp_path / "creds.json"
         p.write_text("{bad", encoding="utf-8")
@@ -389,6 +406,30 @@ class TestAuth:
         assert delete_credentials("https://r.example.com", tmp_path / "creds.json") == ["keyring"]
         # #205: an entry saved under the URL with a trailing "/" before it was normalized goes too.
         assert deleted == ["new login", "old login"]
+
+    @pytest.mark.parametrize("failing_key", ["https://r.example.com", "https://r.example.com/"])
+    def test_keyring_delete_failure_is_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, failing_key: str
+    ) -> None:
+        """#235: an entry the keychain keeps is not reported as removed (or as never saved)."""
+        import keyring as _keyring_module
+        from keyring.errors import PasswordDeleteError
+
+        stored = {"https://r.example.com": "new login", "https://r.example.com/": "old login"}
+
+        def _delete(_svc: str, user: str) -> None:
+            if user == failing_key:
+                raise PasswordDeleteError("locked")
+            stored.pop(user)
+
+        monkeypatch.setattr(_keyring_module, "get_password", lambda _svc, user: stored.get(user))
+        monkeypatch.setattr(_keyring_module, "delete_password", _delete)
+        p = tmp_path / "creds.json"
+        p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
+
+        with pytest.raises(OSError, match="keychain"):
+            delete_credentials("https://r.example.com", p)
+        assert json.loads(p.read_text()) == {}
 
     @pytest.mark.parametrize("backend", ["null", "fail"])
     def test_keyring_backend_that_stores_nothing_reports_no_keychain_delete(
