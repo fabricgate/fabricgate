@@ -2645,6 +2645,59 @@ def test_a_download_redirected_to_storage_that_fails_leaves_no_signed_url_in_the
 
 
 @pytest.mark.parametrize(
+    "error",
+    [
+        httpx2.InvalidURL(f"Invalid URL: {_SIGNED_URL}"),
+        UnicodeError(f"encoding with 'idna' codec failed ({_SIGNED_URL})"),
+    ],
+    ids=["invalid-url", "unicode-error"],
+)
+def test_a_download_redirect_url_error_is_network_error_without_quoting_it(error: Exception) -> None:
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(302, headers={"Location": _SIGNED_URL}, request=request)
+        raise error
+
+    with pytest.raises((RegistryError, httpx2.InvalidURL, UnicodeError)) as exc_info:
+        _download(_https_client(_handler, token=_SECRET))
+    assert isinstance(exc_info.value, NetworkError)
+    assert not isinstance(exc_info.value, InvalidRegistryURLError)
+    assert exc_info.value.kind == FailureKind.INFRA
+    _assert_secret_absent(exc_info.value, "X-Amz-Signature", "storage.test")
+    assert str(exc_info.value) == "Refusing to download a.bit: the registry redirected to a URL that is not valid."
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
+def test_a_download_redirect_to_host_idna_cannot_encode_is_network_error_without_quoting_it(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Through a real client: an empty label in the redirect Location fails in getaddrinfo as UnicodeError."""
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    location = f"https://storage..example.com/a.bit?X-Amz-Signature={_SECRET}"
+
+    def _redirect(conn) -> None:
+        conn.recv(65536)
+        conn.sendall(f"HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\n\r\n".encode())
+
+    with _server(_redirect, monkeypatch) as url, RegistryClient(base_url=url, timeout=5) as client:
+        with pytest.raises((RegistryError, UnicodeError)) as exc_info:
+            _download(client)
+    assert isinstance(exc_info.value, NetworkError)
+    assert not isinstance(exc_info.value, InvalidRegistryURLError)
+    assert exc_info.value.kind == FailureKind.INFRA
+    _assert_secret_absent(exc_info.value, "X-Amz-Signature", "storage..example.com")
+    assert str(exc_info.value) == "Refusing to download a.bit: the registry redirected to a URL that is not valid."
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
+@pytest.mark.parametrize(
     ("listening", "header", "message"),
     [
         (False, _SECRET, "ConnectError (127.0.0.1): "),
