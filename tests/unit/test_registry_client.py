@@ -2,13 +2,14 @@
 
 from __future__ import annotations
 
+import traceback
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import TypeVar
+from typing import Any, TypeVar
 
 import httpx2
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
 from fabricgate.client.registry_client import NetworkError, RegistryClient, RegistryError
 from fabricgate.models.api.requests import ApiKeyCreateRequest, DeprecateRequest, YankRequest
@@ -2059,3 +2060,143 @@ def test_upload_gives_up_on_a_storage_error_sent_slowly(clock: _Clock, monkeypat
     with pytest.raises(NetworkError, match=r"uploading design\.bit: .*longer than 120 seconds"):
         _make_client(_transport(200, {})).upload_artifact(_upload_ticket("https://storage.example.com/put"), b"data")
     assert len(sent) == 121
+
+
+# ---------------------------------------------------------------------------
+# A malformed response leaves no secret in the exception (GHSA-wc7x-pwhc-rjx6)
+# ---------------------------------------------------------------------------
+
+# Obviously fake and low in entropy, with a head and a tail that appear nowhere else.
+_SECRET = "fgk_HEAD" + "x" * 24 + "TAIL9"
+
+
+def _assert_secret_absent(exc: BaseException) -> None:
+    """Neither end of _SECRET is in *exc*'s text or traceback, nor in a cause or context it chains or their attributes.
+
+    Both ends are searched: pydantic shortens a long ``input_value`` in the middle.
+    """
+    texts = ["".join(traceback.format_exception(exc))]
+    pending: list[BaseException | None] = [exc]
+    seen: set[int] = set()
+    while pending:
+        e = pending.pop()
+        if e is None or id(e) in seen:
+            continue
+        seen.add(id(e))
+        texts += [str(e), repr(e), repr(e.args)]
+        # dir(), not vars(): UnicodeDecodeError.object is not in __dict__.
+        texts += [repr(getattr(e, name, None)) for name in dir(e) if not name.startswith("__")]
+        if isinstance(e, ValidationError):
+            texts.append(repr(e.errors()))
+        pending += [e.__cause__, e.__context__]
+    assert not [part for part in (_SECRET[:8], _SECRET[-5:]) for text in texts if part in text]
+
+
+def _token(c: RegistryClient) -> object:
+    return c.token_exchange(grant_type="g")
+
+
+def _api_key(c: RegistryClient) -> object:
+    return c.create_api_key("ci", ["public:read"])
+
+
+@pytest.mark.parametrize(
+    ("call", "body"),
+    [
+        # A missing field: pydantic quotes the whole object as the input.
+        (_token, {"token": _SECRET, "expires_at": _NOW}),
+        (_token, {"access_token": _SECRET, "refresh_token": _SECRET, "token_type": "Bearer"}),
+        (_api_key, {"id": 1, "name": "ci", "key": _SECRET, "scopes": []}),
+        (
+            lambda c: c.create_webhook("ns", "https://example.com/hook", ["design.published"]),
+            {"id": 1, "url": "https://example.com/hook", "events": [], "secret": _SECRET, "status": "active"},
+        ),
+        # The secret itself of the wrong type.
+        (_token, {"token": [_SECRET], "expires_at": _NOW, "scopes": []}),
+        (_api_key, {"id": 1, "name": "ci", "key": {"value": _SECRET}, "scopes": [], "created_at": _NOW}),
+        # JSON to json.loads but not to pydantic: pydantic quotes the whole body as the input.
+        (_token, b'\xef\xbb\xbf{"token": "' + _SECRET.encode() + b'"}'),
+        (_token, b'{"token": "\\ud800' + _SECRET.encode() + b'"}'),
+        # Not JSON: the decode error keeps the whole text (JSONDecodeError.doc, UnicodeDecodeError.object).
+        (_token, f"access_token={_SECRET}&token_type=bearer".encode()),
+        (_token, _SECRET.encode() + b"\xff"),
+        (_api_key, b'{"id": 1, "key": "' + _SECRET.encode() + b'"'),
+        (lambda c: c.device_authorization(), f"device_code={_SECRET}&user_code=U".encode()),
+    ],
+    ids=[
+        "token-missing",
+        "oauth-token-missing",
+        "api-key-missing",
+        "webhook-secret-missing",
+        "token-wrong-type",
+        "api-key-wrong-type",
+        "token-utf8-bom",
+        "token-lone-surrogate",
+        "token-form-encoded",
+        "token-not-utf8",
+        "api-key-cut-off",
+        "device-code-form-encoded",
+    ],
+)
+def test_a_malformed_response_leaves_no_secret_in_the_exception(call, body: dict | bytes) -> None:
+    with pytest.raises(RegistryError) as exc_info:
+        call(_make_client(_transport(200, body)))
+    _assert_secret_absent(exc_info.value)
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        (
+            b'{"token": "t", "expires_at": "2030-01-01T00:00:00Z"}',
+            "The registry's response (HTTP 200, 52 bytes) does not match the expected LoginResponse: "
+            "scopes: missing. Is fabricgate up to date?",
+        ),
+        (
+            b"token=t",
+            "Unexpected response from the registry (HTTP 200, application/json, 7 bytes), not a token response.",
+        ),
+    ],
+    ids=["incompatible", "not-json"],
+)
+def test_a_rejected_response_is_described_by_field_error_type_and_size(body: bytes, message: str) -> None:
+    """What the dropped pydantic / JSON error told about the body, without quoting it."""
+    with pytest.raises(RegistryError) as exc_info:
+        _make_client(_transport(200, body)).token_exchange(grant_type="g")
+    assert str(exc_info.value).startswith(message)
+
+
+def test_an_error_body_that_cannot_be_read_leaves_no_secret_in_the_exception() -> None:
+    """The OAuth fallback reads an error body the envelope check rejected; what it raises must not chain that check.
+
+    Nested past the recursion limit, the body makes json raise a RecursionError (not a ValueError), which is not
+    turned into a RegistryError yet.
+    """
+    body = b'{"t": "' + _SECRET.encode() + b'", "a": ' + b"[" * 3000
+    with pytest.raises((RecursionError, RegistryError)) as exc_info:
+        _make_client(_transport(400, body)).token_exchange(grant_type="g")
+    _assert_secret_absent(exc_info.value)
+
+
+def test_sdk_login_error_leaves_no_token_in_the_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The SDK chains the RegistryError (SDKError ... from exc), so the whole chain a program logs is checked."""
+    import fabricgate.sdk.auth as sdk_auth
+    from fabricgate.sdk import api as sdk_api
+
+    device = {"device_code": "D", "user_code": "U", "verification_uri": "https://x/d", "interval": 1}
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/oauth/device_authorization"):
+            return httpx2.Response(200, json=device)
+        return httpx2.Response(200, json={"access_token": _SECRET, "token_type": "Bearer"})
+
+    class _MockTransportClient(RegistryClient):
+        def __init__(self, base_url: str, token: str | None = None, **kwargs: Any) -> None:
+            super().__init__(base_url=base_url, token=token, **kwargs)
+            self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(_handler))
+
+    monkeypatch.setattr(sdk_auth, "RegistryClient", _MockTransportClient)
+    monkeypatch.setattr(sdk_auth.time, "sleep", lambda _seconds: None)
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.login(registry="https://registry.test/api/v1")
+    _assert_secret_absent(exc_info.value)

@@ -192,8 +192,8 @@ def _is_loopback(host: str) -> bool:
 
 def _incompatible_response(resp: httpx2.Response, expected: str, detail: str) -> IncompatibleResponseError:
     return IncompatibleResponseError(
-        f"The registry's response (HTTP {resp.status_code}) does not match {expected}: {detail}. "
-        "Is fabricgate up to date?"
+        f"The registry's response (HTTP {resp.status_code}, {len(resp.content)} bytes) "
+        f"does not match {expected}: {detail}. Is fabricgate up to date?"
     )
 
 
@@ -201,7 +201,8 @@ def _unexpected_response(resp: httpx2.Response, expected: str) -> NetworkError:
     """The error for a response that is not the API's: a proxy, captive portal or SSO page answered."""
     content_type = resp.headers.get("Content-Type", "no content type")
     return NetworkError(
-        f"Unexpected response from the registry (HTTP {resp.status_code}, {content_type}), not {expected}. "
+        f"Unexpected response from the registry (HTTP {resp.status_code}, {content_type}, "
+        f"{len(resp.content)} bytes), not {expected}. "
         "Check the registry URL; a proxy or login page may be answering."
     )
 
@@ -271,22 +272,34 @@ def _read_error(resp: httpx2.Response) -> httpx2.Response:
 _Model = TypeVar("_Model", bound=BaseModel)
 
 
+def _json(resp: httpx2.Response, expected: str) -> Any:
+    """*resp*'s JSON body; a body that is not JSON comes from something in front of the registry (exit 4).
+
+    The error is raised outside the ``except``: the decode error keeps the whole body (``doc``, or ``object``
+    for bytes that are not UTF-8), which can carry a token, so it is neither the cause nor the context.
+    """
+    try:
+        return json.loads(resp.content)
+    except ValueError:
+        pass
+    raise _unexpected_response(resp, expected)
+
+
 def _parse(model: type[_Model], resp: httpx2.Response) -> _Model:
     """Validate *resp*'s JSON body as *model*.
 
     A body that is not JSON comes from something in front of the registry (exit 4); JSON
-    that *model* rejects is a registry this client does not understand (exit 3).
+    that *model* rejects is a registry this client does not understand (exit 3). That one is
+    reported by the field and the error type alone, raised outside the ``except``: pydantic's
+    error and its message can quote the body, which can carry a token.
     """
-    try:
-        json.loads(resp.content)
-    except ValueError as exc:
-        raise _unexpected_response(resp, f"the expected {model.__name__}") from exc
+    _json(resp, f"the expected {model.__name__}")
     try:
         return model.model_validate_json(resp.content)
     except ValidationError as exc:
-        first = exc.errors()[0]
-        where = ".".join(str(part) for part in first["loc"]) or "body"
-        raise _incompatible_response(resp, f"the expected {model.__name__}", f"{where}: {first['msg']}") from exc
+        first = exc.errors(include_url=False, include_context=False, include_input=False)[0]
+    where = ".".join(str(part) for part in first["loc"]) or "body"
+    raise _incompatible_response(resp, f"the expected {model.__name__}", f"{where}: {first['type']}")
 
 
 def _seg(value: str | int) -> str:
@@ -340,6 +353,9 @@ def _raise_for_status(resp: httpx2.Response) -> None:
     try:
         err = ErrorResponse.model_validate_json(resp.content)
     except Exception:
+        err = None
+    if err is None:
+        # Outside the except, so nothing it raises chains pydantic's error, which quotes the body.
         err = _oauth_error_response(resp)
     if err is None:
         # A proxy or CDN page (HTML / plain text): keep the status so 401 / 404 / 429
@@ -613,10 +629,7 @@ class RegistryClient:
 
     def device_authorization(self) -> dict[str, Any]:
         resp = self._request("POST", "/oauth/device_authorization")
-        try:
-            result = resp.json()
-        except ValueError as exc:
-            raise _unexpected_response(resp, "a device authorization response") from exc
+        result = _json(resp, "a device authorization response")
         required = ("device_code", "user_code", "verification_uri")
         if not isinstance(result, dict) or not all(isinstance(result.get(key), str) for key in required):
             detail = f"needs string {', '.join(required)}"
@@ -631,10 +644,7 @@ class RegistryClient:
         reader, the flat ``{token, expires_at, scopes}`` shape.
         """
         resp = self._request("POST", "/oauth/token", json=kwargs)
-        try:
-            body = resp.json()
-        except ValueError as exc:
-            raise _unexpected_response(resp, "a token response") from exc
+        body = _json(resp, "a token response")
         if not (isinstance(body, dict) and "access_token" in body):
             return _parse(LoginResponse, resp)
         # Without expires_in (RFC 6749 only RECOMMENDS it) the token's lifetime is unknown:
