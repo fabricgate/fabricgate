@@ -3619,7 +3619,7 @@ class TestUnsupportedCommandsAreHidden:
 
     It stays importable so the implementation is not lost, but it must not
     appear in `--help`, where it would advertise a surface that 404s. token is
-    listed again now that the registry implements API keys (registry #821).
+    listed again now that the registry implements API keys.
     """
 
     def test_hidden_from_help(self):
