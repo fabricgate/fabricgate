@@ -450,18 +450,23 @@ def test_logout_reports_a_keychain_entry_it_could_not_remove(monkeypatch, creden
     import keyring
     from keyring.errors import KeyringLocked, PasswordDeleteError
 
-    keychain, _cred_file = credential_store
-    keychain["https://r.example.com/api/v1"] = "saved"
+    keychain, cred_file = credential_store
+    reg = "https://r.example.com/api/v1"
+    keychain[reg] = "saved"
+    cred_file.write_text(json.dumps({reg: _stored(reg)}))
 
     def _fail(_svc, _user):
         raise (PasswordDeleteError if failing == "delete_password" else KeyringLocked)("locked")
 
     monkeypatch.setattr(keyring, failing, _fail)
-    result = CliRunner().invoke(main, ["--registry", "https://r.example.com/api/v1", "logout"])
+    result = CliRunner().invoke(main, ["--registry", reg, "logout"])
 
     assert result.exit_code == 4
     assert "keychain" in result.output
     assert "No saved credentials" not in result.output
+    # What it did remove is still reported.
+    assert "credentials.json was removed" in " ".join(result.output.split())
+    assert json.loads(cred_file.read_text()) == {}
 
 
 # ---------------------------------------------------------------------------

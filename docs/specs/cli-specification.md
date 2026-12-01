@@ -748,6 +748,11 @@ removed from. If none were saved for that URL, it prints `No saved credentials f
 With `--json`, stdout carries `{"registry": "<url>", "removed_from": ["keyring", "file"]}`;
 `removed_from` lists where credentials were removed from and is empty when none were saved.
 
+When a login may be left behind, logout exits 4 instead of reporting success: the file cannot be
+rewritten, the keychain did not remove its entry, or the keychain is locked and cannot be checked.
+The message still says if the entry in `credentials.json` was removed. While the keychain stays
+locked, every logout exits 4 this way; unlock it and run logout again.
+
 No request is sent to the registry, so logout also removes a login for a registry URL that the
 other commands refuse (plain `http://` to a host that is not the local machine, §3.6).
 

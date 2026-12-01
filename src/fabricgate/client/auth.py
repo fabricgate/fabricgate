@@ -202,6 +202,11 @@ def delete_credentials(registry: str, path: Path | None = None) -> list[Literal[
         # Not caught: a file we cannot rewrite still gives the token to the next command.
         _save_creds_file(creds, file_path)
         removed.append("file")
-    if any(_keyring_has(key) for key in keys):
-        raise OSError("the OS keychain still holds credentials for this registry and did not remove them")
-    return removed
+    try:
+        if not any(_keyring_has(key) for key in keys):
+            return removed
+        problem = "the OS keychain still holds credentials for this registry and did not remove them"
+    except OSError as exc:
+        problem = f"{exc}, so it may still hold credentials for this registry"
+    # The caller gets no return value, so the message also says what was removed.
+    raise OSError(f"{problem}; the entry in {file_path} was removed" if "file" in removed else problem)
