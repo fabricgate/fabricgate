@@ -1824,6 +1824,23 @@ def test_an_endless_error_body_keeps_its_status(status: int) -> None:
     assert len(sent) < 100  # 64 KiB of the 1000 KiB
 
 
+@pytest.mark.parametrize("call", [lambda c: c.get_version("ns", "d", "1.0.0"), _download], ids=["api", "download"])
+def test_an_error_body_over_the_limit_is_not_read_as_an_envelope(call) -> None:
+    """A complete envelope at the start of a longer body does not count: the status alone is reported."""
+    from fabricgate.client.errors import FailureKind
+
+    def _body():
+        yield b'{"error": {"code": "SHELL_NOT_FOUND", "message": "no shell"}}'
+        yield from _counted([], 100)  # the 64 KiB prefix is still valid JSON
+        yield b"x"
+
+    client = _https_client(lambda r: httpx2.Response(409, content=_body(), request=r))
+    with pytest.raises(RegistryError) as exc_info:
+        call(client)
+    assert exc_info.value.error.error.code == "HTTP_409"
+    assert exc_info.value.kind == FailureKind.INVALID
+
+
 def test_upload_reads_only_a_bounded_prefix_of_a_storage_error(monkeypatch: pytest.MonkeyPatch) -> None:
     sent: list[int] = []
 

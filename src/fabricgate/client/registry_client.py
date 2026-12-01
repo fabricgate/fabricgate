@@ -219,6 +219,13 @@ def _with_body(resp: httpx2.Response, body: bytes) -> httpx2.Response:
     )
 
 
+def _read_error(resp: httpx2.Response) -> httpx2.Response:
+    """Read streamed error *resp* for :func:`_raise_for_status`; a body past the limit is dropped, not parsed."""
+    body = _read_prefix(resp, _MAX_ERROR_BODY_BYTES)
+    # A cut-off prefix can still be valid JSON (an envelope followed by whitespace).
+    return _with_body(resp, body if len(body) <= _MAX_ERROR_BODY_BYTES else b"")
+
+
 _Model = TypeVar("_Model", bound=BaseModel)
 
 
@@ -388,7 +395,7 @@ class RegistryClient:
         """Send a request and read its body with a bound: :data:`MAX_RESPONSE_BYTES`, or an error's prefix."""
         with _transport_errors(), self._client.stream(method, path, **kwargs) as resp:
             if not resp.is_success:
-                _raise_for_status(_with_body(resp, _read_prefix(resp, _MAX_ERROR_BODY_BYTES)))
+                _raise_for_status(_read_error(resp))
             body = _read_prefix(resp, MAX_RESPONSE_BYTES)
             if len(body) > MAX_RESPONSE_BYTES:
                 # A registry sends nothing this large: a wrong --registry or a broken server is answering.
@@ -510,7 +517,7 @@ class RegistryClient:
                     )
                 if not resp.is_success:
                     # Only the error envelope is parsed: read a bounded prefix, never an endless body.
-                    _raise_for_status(_with_body(resp, _read_prefix(resp, _MAX_ERROR_BODY_BYTES)))
+                    _raise_for_status(_read_error(resp))
                 return self._read_artifact(resp, filename, on_progress)
             finally:
                 resp.close()
