@@ -4724,3 +4724,23 @@ def test_push_does_not_offer_promotion_for_a_nanopynq_platform(monkeypatch, tmp_
     assert result.exit_code == 0, result.output
     assert "instead?" not in result.output
     assert captured_kwargs["board_override"] is None
+
+
+@pytest.mark.parametrize("args", [["search", "foo"], ["login"]], ids=["search", "login"])
+def test_idna_invalid_registry_exits_3_without_dns(monkeypatch, args) -> None:
+    """Use getaddrinfo's IDNA encoding failure without making a DNS request."""
+
+    def fail_idna(host, *positional, **kwargs):
+        assert host == "a..b"
+        host.encode("idna")
+        pytest.fail("The invalid hostname unexpectedly encoded")
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr("socket.getaddrinfo", fail_idna)
+    bad = "https://a..b/api/v1"
+    full = ["--registry", bad, *args] if args[0] != "login" else ["login", "--registry", bad]
+    result = CliRunner().invoke(main, full)
+    assert result.exit_code == 3, result.output
+    assert "Invalid registry URL" in result.stderr
+    assert result.exception is None or isinstance(result.exception, SystemExit)

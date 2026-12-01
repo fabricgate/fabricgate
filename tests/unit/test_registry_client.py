@@ -2895,3 +2895,29 @@ def test_pull_with_a_stored_token_that_is_not_ascii_sends_none(
     assert caplog.text
     assert _SECRET[:8] not in caplog.text
     assert _SECRET[-5:] not in caplog.text
+
+
+@pytest.mark.parametrize("base_url", ["https://registry.example:80a/api/v1", "https://\ud800/api/v1"])
+def test_invalid_registry_url_does_not_keep_httpx_exception(base_url: str) -> None:
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    with pytest.raises(InvalidRegistryURLError) as exc_info:
+        RegistryClient(base_url=base_url)
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
+@pytest.mark.parametrize("error", [httpx2.InvalidURL("bad URL"), UnicodeError("invalid IDNA label")])
+def test_request_url_errors_are_invalid_without_exception_chain(error) -> None:
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    def fail(request):
+        raise error
+
+    with _make_client(httpx2.MockTransport(fail)) as client:
+        with pytest.raises(InvalidRegistryURLError) as exc_info:
+            client.search_designs(q="test")
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None

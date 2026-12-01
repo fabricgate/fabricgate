@@ -632,8 +632,8 @@ def _transport_errors(method: Callable[_P, _T]) -> Callable[_P, _T]:
     def wrapper(*args: _P.args, **kwargs: _P.kwargs) -> _T:
         try:
             return method(*args, **kwargs)
-        except httpx2.InvalidURL as exc:
-            raise InvalidRegistryURLError(f"Invalid registry URL: {exc}") from exc
+        except (httpx2.InvalidURL, UnicodeError) as exc:
+            failure: RegistryError = InvalidRegistryURLError(f"Invalid registry URL: {exc}")
         except httpx2.HTTPError as exc:
             failure = _network_error(exc)
         raise failure from None
@@ -693,10 +693,10 @@ class RegistryClient:
         except OSError as exc:
             # The SSL context is built here, so an SSL_CERT_FILE that does not exist
             # fails before any request; report it like other transport failures.
-            failure: NetworkError | None = _network_error(exc)
-        except httpx2.InvalidURL as exc:
-            # e.g. a typo in the port of --registry / FG_REGISTRY / config (not an OSError or HTTPError).
-            raise InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}") from exc
+            failure: RegistryError | None = _network_error(exc)
+        except (httpx2.InvalidURL, UnicodeError) as exc:
+            # A typo in the port or a host that cannot be encoded as IDNA is invalid configuration.
+            failure = InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}")
         else:
             failure = None
         if failure is not None:
