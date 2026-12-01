@@ -121,7 +121,9 @@ def login(
         Contains the registry URL and a human-readable storage label.
     """
     with _registry_errors():
-        with RegistryClient(base_url=registry) as client:
+        # credentials=True: a plain-http registry is refused here, before the device flow saves a token that
+        # every later command would refuse to send (#223).
+        with RegistryClient(base_url=registry, credentials=True) as client:
             try:
                 device_resp = client.device_authorization()
             except RegistryError as exc:
@@ -155,7 +157,7 @@ def login(
             on_user_code(verification_uri, user_code)
 
         # Poll for token
-        with RegistryClient(base_url=registry) as client:
+        with RegistryClient(base_url=registry, credentials=True) as client:
             wait = interval
             while True:
                 # Checked on every poll: a registry that never answers expired_token must not keep us polling.

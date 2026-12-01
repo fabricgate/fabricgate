@@ -165,7 +165,7 @@ Multiple platforms available (zcu104/pynq, zcu104/linux-fpgamgr); specify --plat
 
 **Deprecated バージョン指定時の警告:**
 
-取得は止めない。警告は取得が終わった後、`Saved to` の前に stderr に 1 行で出す(後継があれば `Use <successor> instead.`、非推奨メッセージがあればその後に続ける):
+取得は止めない。警告は取得が終わった後、`Saved to` の前に stderr に 1 行で出す(後継があれば `Use <successor> instead.`、非推奨メッセージがあればその後に続ける)。API の `successor` は同じ design の後継バージョン(`X.Y.Z`)なので、`<successor>` には design 名と後継バージョンから組んだ design-ref(`ns/design:X.Y.Z`)を出し、そのまま次の `pull` に渡せるようにする。`successor` がバージョンの形でなければ、受け取った値をそのまま出す。`--json` では `deprecated_warning` に同じ文字列が入る:
 
 ```
 $ fabricgate pull community/fft-accel:1.0.0 --platform zcu104/pynq
@@ -717,6 +717,14 @@ rate-limit message.
 If the device authorization request returns `404` and the registry URL has no path (a host
 alone, with or without a trailing `/`), the error also says that the URL must include the API
 prefix and shows the URL with `/api/v1` appended. The exit code stays that of a 404 (1).
+
+A plain `http://` registry URL whose host is not `localhost`, `127.0.0.0/8` or `::1` is refused
+before any request is sent (exit 3), with the same message as the commands that send a token:
+login would save a token that they all refuse to send to that registry.
+
+There is no `logout` command yet. To remove the credentials saved for a registry (from both the OS
+keychain and `credentials.json`), call the SDK with the registry URL used for the login:
+`python -c "from fabricgate.client import delete_credentials; delete_credentials('<registry URL>')"`.
 
 ---
 
