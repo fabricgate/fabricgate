@@ -14,7 +14,7 @@ from typing import Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from fabricgate.models.common import FabricGateModel, load_yaml
+from fabricgate.models.common import DeviceFamily, FabricGateModel, load_yaml
 
 __all__ = [
     "BoardDb",
@@ -51,7 +51,7 @@ class BoardEntry(FabricGateModel):
     vendor: str | None = None
     boardpart: str | None = None  # Vivado BOARDPART (Vivado 系のみ)
     device: str | None = None  # フルパートナンバー — generic-* では省略
-    device_family: str  # e.g. "xczu7ev", "ice40up5k"
+    device_family: DeviceFamily  # e.g. "xczu7ev", "ice40up5k"; board ID form, as in manifests (#257)
     pynq_supported: bool = False
     virtual: bool = False  # True = CLI 生成の仮想ボード
     category: str | None = Field(

@@ -2643,6 +2643,32 @@ class TestBoardDbSchema:
         with pytest.raises(ValidationError):
             BoardDb.load(official_path=bad_yaml, custom_path=tmp_path / "nope.yaml")
 
+    @pytest.mark.parametrize("family", ["Zynq-7000", "XCZU7EV", "xczu_7ev", "-xczu7ev", "xczu7ev-", "xc zu7ev", ""])
+    def test_custom_yaml_with_a_family_not_in_board_id_form_is_refused(self, tmp_path, family):
+        """#257: build copies the family into manifests, so it has the form #243 requires there."""
+        from fabricgate.models.board_db import BoardDb
+
+        custom = tmp_path / "custom.yaml"
+        custom.write_text(
+            f"version: fabricgate-boarddb/v1\nboards:\n"
+            f"  - {{board_id: my-board, display_name: Mine, device_family: '{family}'}}\n"
+        )
+        with pytest.raises(ValidationError, match=r"boards\.0\.device_family\n  String should match pattern"):
+            BoardDb.load(official_path=tmp_path / "nope.yaml", custom_path=custom)
+
+    @pytest.mark.parametrize("family", ["xczu7ev", "gw1n-9c", "ice40up5k", "x"])
+    def test_custom_yaml_with_a_family_in_board_id_form_loads(self, tmp_path, family):
+        from fabricgate.models.board_db import BoardDb
+
+        custom = tmp_path / "custom.yaml"
+        custom.write_text(
+            f"version: fabricgate-boarddb/v1\nboards:\n"
+            f"  - {{board_id: my-board, display_name: Mine, device_family: '{family}'}}\n"
+        )
+        board = BoardDb.load(official_path=tmp_path / "nope.yaml", custom_path=custom).lookup("my-board")
+        assert board is not None
+        assert board.device_family == family
+
     def test_virtual_without_category_raises(self, tmp_path):
         """virtual=true without category raises ValidationError."""
         import pytest
