@@ -406,11 +406,36 @@ class _PresignedURLFilter(logging.Filter):
 
 _PRESIGNED_URL_FILTER = _PresignedURLFilter()
 
+_HTTPCORE_LOGGERS = (
+    "httpcore2",
+    "httpcore2.http11",
+    "httpcore2.http2",
+    "httpcore2.connection",
+    "httpcore2.proxy",
+    "httpcore2.socks",
+)
+
+
+class _PresignedCoreFilter(logging.Filter):
+    """Drops httpcore2's trace records inside :func:`_presigned_urls`.
+
+    At DEBUG, httpcore2 logs response headers (including a redirect's ``Location``, which carries the presigned URL)
+    and exceptions already formatted into the message. Records of other requests pass as they are.
+    """
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _presigned.get()
+
+
+_PRESIGNED_CORE_FILTER = _PresignedCoreFilter()
+
 
 @contextmanager
 def _presigned_urls() -> Iterator[None]:
-    """Keep the URLs of the requests this thread sends in the block, which may be presigned, out of httpx2's log."""
+    """Keep presigned URLs in the block out of httpx2's and httpcore2's logs."""
     logging.getLogger("httpx2").addFilter(_PRESIGNED_URL_FILTER)  # on first use, not at import; again is a no-op
+    for name in _HTTPCORE_LOGGERS:
+        logging.getLogger(name).addFilter(_PRESIGNED_CORE_FILTER)
     token = _presigned.set(True)
     try:
         yield
@@ -832,7 +857,9 @@ class RegistryClient:
         )
         # One deadline across the redirects: the response headers within the grace, the body by its length.
         with _within(DOWNLOAD_GRACE_SECONDS):
-            resp = self._client.send(self._client.build_request("GET", path), stream=True, follow_redirects=False)
+            # The registry may answer with a 3xx whose Location is a presigned URL, which httpcore2 logs at DEBUG.
+            with _presigned_urls():
+                resp = self._client.send(self._client.build_request("GET", path), stream=True, follow_redirects=False)
             try:
                 # Redirects are followed by hand so a hop from https to plain http is refused before it is
                 # requested; next_request already drops the Authorization header for another origin.
