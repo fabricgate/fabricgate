@@ -158,8 +158,15 @@ class ResponseTooLargeError(RegistryError):
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 """Largest artifact ``download_artifact`` accepts: the registry's default limit for an external artifact URL."""
 
+MAX_RESPONSE_BYTES = 8 * 1024 * 1024
+"""Largest JSON or Platform Manifest response the client reads.
+
+The specs set no size for either; the largest bounded field is the 1 MB README in a
+version or design detail, which stays under this limit even with every character escaped.
+"""
+
 _MAX_ERROR_BODY_BYTES = 64 * 1024
-"""How much of an error response ``download_artifact`` reads; a longer body is not an error envelope."""
+"""How much of an error response the client reads; a longer body is not an error envelope."""
 
 
 def _is_loopback(host: str) -> bool:
@@ -184,6 +191,31 @@ def _unexpected_response(resp: httpx2.Response, expected: str) -> NetworkError:
     return NetworkError(
         f"Unexpected response from the registry (HTTP {resp.status_code}, {content_type}), not {expected}. "
         "Check the registry URL; a proxy or login page may be answering."
+    )
+
+
+def _read_prefix(resp: httpx2.Response, limit: int) -> bytes:
+    """Read streamed *resp*'s body until it is longer than *limit*; a longer result means it was cut off.
+
+    Decoded bytes are counted, so a small compressed body cannot expand past the limit.
+    """
+    body = bytearray()
+    for chunk in resp.iter_bytes():
+        body += chunk
+        if len(body) > limit:
+            break
+    return bytes(body)
+
+
+def _with_body(resp: httpx2.Response, body: bytes) -> httpx2.Response:
+    """A read response with streamed *resp*'s status and headers and the already decoded *body*."""
+    headers = [
+        (k, v)
+        for k, v in resp.headers.multi_items()
+        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
+    ]
+    return httpx2.Response(
+        resp.status_code, headers=headers, content=body, request=resp.request, extensions=resp.extensions
     )
 
 
@@ -353,10 +385,18 @@ class RegistryClient:
     # ---- helpers ----
 
     def _request(self, method: str, path: str, **kwargs: Any) -> httpx2.Response:
-        with _transport_errors():
-            resp = self._client.request(method, path, **kwargs)
-            _raise_for_status(resp)
-            return resp
+        """Send a request and read its body with a bound: :data:`MAX_RESPONSE_BYTES`, or an error's prefix."""
+        with _transport_errors(), self._client.stream(method, path, **kwargs) as resp:
+            if not resp.is_success:
+                _raise_for_status(_with_body(resp, _read_prefix(resp, _MAX_ERROR_BODY_BYTES)))
+            body = _read_prefix(resp, MAX_RESPONSE_BYTES)
+            if len(body) > MAX_RESPONSE_BYTES:
+                # A registry sends nothing this large: a wrong --registry or a broken server is answering.
+                raise NetworkError(
+                    f"The registry's response to {method} {path} is larger than {MAX_RESPONSE_BYTES} bytes; "
+                    "refusing to read it. Check the registry URL."
+                )
+            return _with_body(resp, body)
 
     # ---- Discovery ----
 
@@ -470,25 +510,7 @@ class RegistryClient:
                     )
                 if not resp.is_success:
                     # Only the error envelope is parsed: read a bounded prefix, never an endless body.
-                    body = b""
-                    for chunk in resp.iter_bytes():
-                        body += chunk
-                        if len(body) > _MAX_ERROR_BODY_BYTES:
-                            break
-                    headers = [
-                        (k, v)
-                        for k, v in resp.headers.multi_items()
-                        if k.lower() not in ("content-encoding", "content-length", "transfer-encoding")
-                    ]
-                    _raise_for_status(
-                        httpx2.Response(
-                            resp.status_code,
-                            headers=headers,
-                            content=body,
-                            request=resp.request,
-                            extensions=resp.extensions,
-                        )
-                    )
+                    _raise_for_status(_with_body(resp, _read_prefix(resp, _MAX_ERROR_BODY_BYTES)))
                 return self._read_artifact(resp, filename, on_progress)
             finally:
                 resp.close()
@@ -596,7 +618,8 @@ class RegistryClient:
                 f"Refusing to upload {ticket.filename}: the registry handed out a URL that is not https."
             )
         try:
-            resp = httpx2.put(
+            with httpx2.stream(
+                "PUT",
                 ticket.url,
                 content=data,
                 headers=ticket.headers,
@@ -604,16 +627,17 @@ class RegistryClient:
                 # far longer than the request timeout, and the upload is a
                 # single PUT that cannot be resumed if it is cut off.
                 timeout=httpx2.Timeout(self._timeout, write=None),
-            )
+            ) as resp:
+                if resp.is_success:
+                    return
+                # Only the start of the error is shown: read a bounded prefix, never an endless body.
+                detail = _read_prefix(resp, _MAX_ERROR_BODY_BYTES).decode(errors="replace")
         except (httpx2.HTTPError, OSError) as exc:
-            # ``httpx2.put`` builds its own client, so it can hit the same OSError as ``__init__``.
+            # ``httpx2.stream`` builds its own client, so it can hit the same OSError as ``__init__``.
             raise NetworkError(f"Network error uploading {ticket.filename}: {exc}") from exc
-        if not resp.is_success:
-            # httpx2.put does not follow redirects, so a 3xx means nothing was stored.
-            # 400 BadDigest means the bytes did not match the signed digest.
-            raise NetworkError(
-                f"Upload of {ticket.filename} failed with {resp.status_code}: {resp.text[:200]}",
-            )
+        # httpx2.stream does not follow redirects, so a 3xx means nothing was stored.
+        # 400 BadDigest means the bytes did not match the signed digest.
+        raise NetworkError(f"Upload of {ticket.filename} failed with {resp.status_code}: {detail[:200]}")
 
     def publish_version(
         self,
