@@ -837,19 +837,30 @@ class RegistryClient:
                 # Redirects are followed by hand so a hop from https to plain http is refused before it is
                 # requested; next_request already drops the Authorization header for another origin.
                 for _ in range(self._client.max_redirects):
-                    next_request = resp.next_request
-                    if next_request is None:
-                        break
-                    if resp.url.scheme == "https" and next_request.url.scheme != "https":
-                        # The host only: the URL may carry a presigned signature.
-                        raise NetworkError(
-                            f"Refusing a redirect from https to plain http ({next_request.url.host}) "
-                            f"while downloading {filename}."
+                    failure: NetworkError | None = None
+                    try:
+                        next_request = resp.next_request
+                        if next_request is None:
+                            break
+                        if resp.url.scheme == "https" and next_request.url.scheme != "https":
+                            # The host only: the URL may carry a presigned signature.
+                            raise NetworkError(
+                                f"Refusing a redirect from https to plain http ({next_request.url.host}) "
+                                f"while downloading {filename}."
+                            )
+                        resp.close()
+                        # Only the send: on_progress, the caller's code, runs later in this thread.
+                        with _presigned_urls():
+                            resp = self._client.send(next_request, stream=True, follow_redirects=False)
+                    except (httpx2.InvalidURL, UnicodeError):
+                        # A host IDNA cannot encode fails only when connecting, as a UnicodeError; the bad URL
+                        # came from the redirect Location, not the user's registry URL.
+                        # Not quoted: httpx2's text can quote a part of the URL, which carries a presigned signature.
+                        failure = NetworkError(
+                            f"Refusing to download {filename}: the registry redirected to a URL that is not valid."
                         )
-                    resp.close()
-                    # Only the send: on_progress, the caller's code, runs later in this thread.
-                    with _presigned_urls():
-                        resp = self._client.send(next_request, stream=True, follow_redirects=False)
+                    if failure is not None:
+                        raise failure from None
                 if 300 <= resp.status_code < 400:
                     # A 3xx left here (no usable Location, or too many hops) is an error, never an empty artifact.
                     # Not via _raise_for_status: it quotes Location, which here carries a presigned signature.
