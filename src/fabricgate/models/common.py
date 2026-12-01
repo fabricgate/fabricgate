@@ -51,6 +51,13 @@ def reject_unsafe_html(value: str | None) -> str | None:
 # ---------------------------------------------------------------------------
 
 
+def has_yaml_anchors_or_aliases(stream: str | bytes) -> bool:
+    """Return True if *stream* contains any YAML anchor (``&...``) or alias (``*...``)."""
+    return any(
+        isinstance(token, (yaml.AnchorToken, yaml.AliasToken)) for token in yaml.scan(stream, Loader=yaml.SafeLoader)
+    )
+
+
 def load_yaml(stream: str | bytes | IO[str]) -> Any:
     """``yaml.safe_load``, with a document nested too deeply as a ``yaml.YAMLError`` instead of a ``RecursionError``."""
     try:

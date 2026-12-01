@@ -1088,7 +1088,7 @@ def _write_push_project(
         [
             "schema: fabricgate-platform/v1",
             "runtime: pynq",
-            "board: pynq-z2",
+            "board: xc7z020",
             "design_ref: test-ns/blink:1.0.0",
             "artifacts:",
             "  bitstream:",
@@ -1338,6 +1338,44 @@ def test_push_refuses_an_invalid_board_override(monkeypatch: pytest.MonkeyPatch,
 
     with pytest.raises(sdk_api.SDKError, match="Invalid board override") as exc_info:
         sdk_api.push(tmp_path, board_override=board, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_rejects_manifest_design_ref_mismatch_before_upload(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#207: mismatched design_ref fails locally before any artifact upload or API request."""
+    _write_push_project(tmp_path)
+    index_path = tmp_path / "fabricgate-index.yaml"
+    index_path.write_text(index_path.read_text().replace("version: 1.0.0", "version: 2.0.0"))
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match=r"xc7z020/pynq.*design_ref") as exc_info:
+        sdk_api.push(tmp_path, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_rejects_manifest_board_mismatch_before_upload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#207: mismatched board fails locally before any artifact upload or API request."""
+    _write_push_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    manifest_path.write_text(manifest_path.read_text().replace("board: xc7z020", "board: pynq-z2"))
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match=r"xc7z020/pynq.*board") as exc_info:
+        sdk_api.push(tmp_path, token="tok", registry="http://127.0.0.1:9/api/v1")
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_rejects_manifest_yaml_anchor_before_upload(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#207: YAML anchors/aliases in a manifest fail locally before any artifact upload or API request."""
+    _write_push_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "pynq" / "manifest.yaml"
+    manifest_path.write_text(manifest_path.read_text() + "\npynq_version: &v '>=3.0.1'\n")
+    _patch_all_rc(monkeypatch, _NoPublishClient)
+
+    with pytest.raises(sdk_api.SDKError, match=r"xc7z020/pynq.*YAML anchors and aliases") as exc_info:
+        sdk_api.push(tmp_path, token="tok", registry="http://127.0.0.1:9/api/v1")
     assert exc_info.value.code == ExitKind.INVALID
 
 

@@ -21,7 +21,7 @@ from fabricgate.client.validator import (
     sha256_digest,
     sha256_hex,
 )
-from fabricgate.models.common import load_yaml
+from fabricgate.models.common import has_yaml_anchors_or_aliases, load_yaml
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import NanopynqManifest, PlatformManifest, parse_platform_manifest
 
@@ -114,8 +114,11 @@ def check_npq(content: bytes, *, name: str, board: str, bitstream_file: str, bit
 
 
 def _read_yaml(path: Path) -> dict[str, Any]:
-    with open(path, encoding="utf-8") as f:
-        data = load_yaml(f)
+    content = path.read_text(encoding="utf-8")
+    if has_yaml_anchors_or_aliases(content):
+        msg = f"{path}: YAML anchors and aliases are not allowed"
+        raise PublishError(msg)
+    data = load_yaml(content)
     if not isinstance(data, dict):
         msg = f"{path} is not a valid YAML mapping"
         raise PublishError(msg)
@@ -231,8 +234,10 @@ def collect_artifacts(
         msg = f"Push sends one manifest per platform, but {', '.join(repeated)} is listed more than once in the index"
         raise PublishError(msg)
 
+    expected_design_ref = f"{index.name}:{index.version}"
     for entry in index.platforms:
-        platform_key = entry.platform  # e.g. "xc7z020/pynq"
+        platform_key = str(entry.platform)  # e.g. "xc7z020/pynq"
+        expected_board = platform_key.split("/", 1)[0]
 
         # Convention: manifest lives at <board_id>/<runtime>/manifest.yaml
         manifest_rel = f"{platform_key}/manifest.yaml"
@@ -241,8 +246,22 @@ def collect_artifacts(
             msg = f"Manifest not found: {manifest_path}"
             raise PublishError(msg)
 
-        manifest = load_platform_manifest(manifest_path)
         manifest_bytes = manifest_path.read_bytes()
+        manifest_text = manifest_bytes.decode("utf-8")
+        if has_yaml_anchors_or_aliases(manifest_text):
+            msg = f"{platform_key}: YAML anchors and aliases are not allowed in {manifest_rel}"
+            raise PublishError(msg)
+
+        manifest = parse_platform_manifest(manifest_text)
+        if str(manifest.design_ref) != expected_design_ref:
+            msg = (
+                f"{platform_key}: manifest design_ref {manifest.design_ref!r} "
+                f"does not match index {expected_design_ref!r}"
+            )
+            raise PublishError(msg)
+        if manifest.board != expected_board:
+            msg = f"{platform_key}: manifest board {manifest.board!r} does not match platform board {expected_board!r}"
+            raise PublishError(msg)
         files[f"platform:{platform_key}:manifest"] = manifest_bytes
         # Pull would refuse it: the files would overwrite each other or the manifest.
         if problem := manifest_filename_problem(manifest):
