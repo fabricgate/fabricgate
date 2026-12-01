@@ -348,6 +348,8 @@ class RegistryClient:
         base_url: str = "https://registry.fabricgate.dev/api/v1",
         token: str | None = None,
         timeout: float = 30.0,
+        *,
+        credentials: bool = False,
     ) -> None:
         headers: dict[str, str] = {}
         if token:
@@ -373,7 +375,8 @@ class RegistryClient:
             raise InvalidRegistryURLError(
                 f"Invalid registry URL: unsupported scheme {url.scheme!r}. Use an https:// registry URL."
             )
-        if token and url.scheme == "http" and not _is_loopback(url.host):
+        # credentials=True: no token is sent yet, but one is received (the login device flow).
+        if (token or credentials) and url.scheme == "http" and not _is_loopback(url.host):
             self._client.close()
             raise InvalidRegistryURLError(
                 f"Refusing to send credentials over plain http to {url.host}. "

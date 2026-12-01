@@ -38,6 +38,16 @@ _FAKE_DIGEST = "sha256:aabbccddaabbccddaabbccddaabbccddaabbccddaabbccddaabbccdda
 
 
 class TestConfig:
+    @pytest.fixture(autouse=True)
+    def _no_fg_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """#215: a developer's FG_* overrides must not leak into default/file checks.
+
+        Only this class clears them: elsewhere an unreachable FG_REGISTRY keeps a test
+        that forgets its fake transport away from the real registry.
+        """
+        for name in ("FG_REGISTRY", "FG_PLATFORM", "FG_CACHE_DIR"):
+            monkeypatch.delenv(name, raising=False)
+
     def test_load_config_defaults(self, tmp_path: Path) -> None:
         cfg = config.load_config(tmp_path / "non-existent.yaml")
         assert cfg.registry == "https://registry.fabricgate.dev/api/v1"
@@ -328,17 +338,36 @@ class TestAuth:
 
     def test_keyring_save_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """keyring.set_password が成功するとき True を返す (ファイル書き込みなし)。"""
-        saved: list[str] = []
+        saved: dict[str, str] = {}
         deleted: list[str] = []
 
         import keyring as _keyring_module
 
-        monkeypatch.setattr(_keyring_module, "set_password", lambda _svc, _reg, _val: saved.append(_reg))
+        monkeypatch.setattr(_keyring_module, "set_password", lambda _svc, _reg, _val: saved.update({_reg: _val}))
+        monkeypatch.setattr(_keyring_module, "get_password", lambda _svc, _reg: saved.get(_reg))
         monkeypatch.setattr(_keyring_module, "delete_password", lambda _svc, _reg: deleted.append(_reg))
         assert save_credentials(self._cred("https://r.example.com/"), tmp_path / "creds.json") == "keyring"
         # #205: stored without the trailing "/", and an entry an earlier version saved with it is removed.
-        assert saved == ["https://r.example.com"]
+        assert list(saved) == ["https://r.example.com"]
         assert deleted == ["https://r.example.com/"]
+
+    @pytest.mark.parametrize("backend", ["null", "fail"])
+    def test_keyring_backend_that_stores_nothing_falls_back_to_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, backend: str
+    ) -> None:
+        """#221: 保存できないバックエンドではファイルに保存する (null は set_password を黙って受け付ける)。"""
+        import keyring.core
+        from keyring.backends import fail, null
+
+        monkeypatch.setattr(keyring.core, "_keyring_backend", {"null": null.Keyring, "fail": fail.Keyring}[backend]())
+        p = tmp_path / "creds.json"
+        p.write_text(json.dumps({"https://r.example.com": self._cred().model_dump(mode="json")}))
+
+        new = self._cred().model_copy(update={"token": "tok-new"})
+        assert save_credentials(new, p) == "file"
+        loaded = load_credentials("https://r.example.com", p)
+        assert loaded is not None
+        assert loaded.token == "tok-new"
 
     def test_keyring_delete_success(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """keyring.delete_password が成功するとき True を返す (ファイル読み込みなし)。"""
