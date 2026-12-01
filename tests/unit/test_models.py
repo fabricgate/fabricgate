@@ -700,7 +700,7 @@ def _pynq_manifest_data() -> dict:
 
 
 class TestApiKeyRequests:
-    """API key request models (registry #821)."""
+    """API key request models."""
 
     def test_create_requires_name_and_scopes(self) -> None:
         from fabricgate.models.api.requests import ApiKeyCreateRequest

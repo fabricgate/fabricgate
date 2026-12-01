@@ -820,8 +820,8 @@ Paging stops at a page that brings no new design, or after 1000 pages. If it sto
 ---
 
 ### 3.8 `fabricgate token`
-> The registry implements these endpoints since harurun78/fabricgate-registry#821 (they need an
-> interactive `fabricgate login`; an API key cannot manage keys). A registry that predates it
+> The registry implements these endpoints (they need an
+> interactive `fabricgate login`; an API key cannot manage keys). A registry that predates them
 > answers 404. The commands that use credentials (`push` / `yank` / `list --remote` / `quota` and so on)
 > use a key passed in `FABRICGATE_TOKEN` (below); the `--token` flag is not implemented yet.
 
