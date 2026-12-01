@@ -7010,6 +7010,36 @@ def test_pull_reports_a_manifest_it_cannot_read_with_exit_3(monkeypatch: pytest.
     assert exc_info.value.code == ExitKind.INVALID
 
 
+class _BadFamilyManifestClient(_FakeRegistryClientWithDeps):
+    """Root and dependency manifests published before push checked the form of device_family."""
+
+    def __init__(self, *args, **kwargs) -> None:
+        super().__init__(*args, **kwargs)
+        self.manifest_bytes += b"\ndevice_family: Zynq-7000\n"  # get_version's digest follows
+        self.dep_manifest_bytes += b"\ndevice_family: XC7Z020\n"
+
+
+def test_pull_reads_a_device_family_not_in_board_id_form(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """#243: push checks the form; versions published before that still pull, with the manifest as served."""
+    _patch_all_rc(monkeypatch, _BadFamilyManifestClient)
+    result = sdk_api.pull("test-ns/blink:1.0.0", platform="xc7z020/pynq", output=tmp_path, cache_dir=None)
+    assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
+    served = _BadFamilyManifestClient()
+    assert (tmp_path / "manifest.yaml").read_bytes() == served.manifest_bytes
+    dep_manifest = tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "manifest.yaml"
+    assert dep_manifest.read_bytes() == served.dep_manifest_bytes
+
+
+def test_verify_offline_reads_a_device_family_that_is_not_in_board_id_form(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """#243: a directory pulled from such a version still verifies."""
+    _write_pulled_dir(tmp_path, extra=("device_family: Zynq-7000",))
+    _patch_all_rc(monkeypatch, _verify_client({})[0])
+    result = sdk_api.verify(tmp_path, offline=True)
+    assert all(item.verified for item in result.artifacts)
+
+
 class _TooDeepManifestClient(_FakeRegistryClientWithDeps):
     def get_platform_manifest_bytes(self, *_a):
         # The marker would show if the error quoted the manifest.

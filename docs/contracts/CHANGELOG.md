@@ -9,6 +9,11 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Changed
+
+- **BREAKING (schema)**: Platform Manifest `device_family` must have the form of a board ID, `^[a-z0-9]([a-z0-9-]*[a-z0-9])?$` (lowercase letters, digits and hyphens, no hyphen at either end), as every family in the bundled Board DB has, so that `generic-{device_family}` is a valid board ID (platform-manifest-schema §2.10). An empty string is refused too. `fabricgate push` exits 3 on any other value and sends nothing; it used to send the value to the registry as is. `fabricgate build` exits 3 instead of writing such a manifest (a family from `custom.yaml`). `fabricgate pull` and `verify` do not use the value and do not check its form, so versions published earlier with, for example, `device_family: XCZU7EV` still pull and verify. `parse_platform_manifest()` refuses such a value unless it is called with `published=True` (new), which reads it as `None`. A family that no board in the Board DB (`official.yaml` and `custom.yaml`) has is still accepted, since the device of a `custom-*` board need not be listed, but `push` warns on stderr that it may be a typo (`xc7z020/pynq/manifest.yaml: device_family 'xc7z02' is not the family of any board in the Board DB — accepted anyway; check the spelling`); a Board DB it cannot read skips this check. `platform-manifest.schema.json` is regenerated.
+- `fabricgate push --yes` with a Platform Manifest that is not valid YAML, does not match the schema or cannot be read reports that error (exit 3, or exit 4 for a file it cannot read) instead of `--yes requires axi-only design` (exit 1): push no longer works out a promotion from the board ID alone in that case. A missing manifest is reported as before.
+
 ## [0.8.0] - 2026-12-01
 
 ### Security

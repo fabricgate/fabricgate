@@ -11,12 +11,13 @@ import logging
 import posixpath
 from typing import TYPE_CHECKING, Annotated, Literal, Self, Union
 
-from pydantic import ConfigDict, Discriminator, Field, Tag, TypeAdapter, model_validator
+from pydantic import ConfigDict, Discriminator, Field, Tag, TypeAdapter, ValidationError, model_validator
 
 from fabricgate.models.common import (
     ApiResponseModel,
     DesignName,
     DesignRef,
+    DeviceFamily,
     FabricGateModel,
     PlatformId,
     SemVer,
@@ -232,7 +233,7 @@ class PynqManifest(_ManifestValidators, FabricGateModel):
     )
     runtime: Literal["pynq"] = "pynq"
     board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: str | None = None
+    device_family: DeviceFamily | None = None
     design_ref: DesignRef
     artifacts: PynqArtifacts
     pynq_version: str | None = None
@@ -288,7 +289,7 @@ class LinuxFpgamgrManifest(_ManifestValidators, FabricGateModel):
     )
     runtime: Literal["linux-fpgamgr"] = "linux-fpgamgr"
     board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: str | None = None
+    device_family: DeviceFamily | None = None
     design_ref: DesignRef
     artifacts: LinuxFpgamgrArtifacts
     kernel_version: str | None = None
@@ -339,7 +340,7 @@ class NanopynqManifest(_ManifestValidators, FabricGateModel):
     )
     runtime: Literal["nanopynq"] = "nanopynq"
     board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: str | None = None
+    device_family: DeviceFamily | None = None
     design_ref: DesignRef
     artifacts: NanopynqArtifacts
     bitstream_type: str | None = Field(
@@ -413,7 +414,7 @@ class ProgrammerManifest(_ManifestValidators, FabricGateModel):
     )
     runtime: Literal["programmer"] = "programmer"
     board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: str | None = None
+    device_family: DeviceFamily | None = None
     design_ref: DesignRef
     artifacts: ProgrammerArtifacts
     bitstream_type: str | None = Field(
@@ -445,9 +446,20 @@ PlatformManifest = Annotated[
 """Union of all runtime manifests, discriminated by the ``runtime`` field."""
 
 _platform_manifest_adapter: TypeAdapter[PlatformManifest] = TypeAdapter(PlatformManifest)
+_device_family_adapter: TypeAdapter[str] = TypeAdapter(DeviceFamily)
 
 
-def parse_platform_manifest(content: str) -> PlatformManifest:
-    """Parse a Platform Manifest from YAML, selecting the correct runtime model."""
+def parse_platform_manifest(content: str, *, published: bool = False) -> PlatformManifest:
+    """Parse a Platform Manifest from YAML, selecting the correct runtime model.
+
+    *published*: the manifest is already in the registry (pull, verify). A ``device_family``
+    string that is not in board ID form is then read as ``None`` instead of refused: push
+    accepted any string before the form was checked (#243), and readers do not use the value.
+    """
     data = load_yaml(content)
+    if published and isinstance(data, dict) and isinstance(data.get("device_family"), str):
+        try:
+            _device_family_adapter.validate_python(data["device_family"])
+        except ValidationError:
+            data = {**data, "device_family": None}
     return _platform_manifest_adapter.validate_python(data)

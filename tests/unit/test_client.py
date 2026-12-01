@@ -1423,6 +1423,79 @@ def test_collect_artifacts_refuses_names_pull_would_clobber(tmp_path: Path, hwh:
 
 
 # ============================================================================
+# publisher — device_family (#243)
+# ============================================================================
+
+
+def _family_project(root: Path, family: str, monkeypatch: pytest.MonkeyPatch, custom_db: str | None = None) -> None:
+    """The publisher test project with *family* as device_family, and *custom_db* as the user's custom.yaml."""
+    custom = root / "custom.yaml"
+    if custom_db is not None:
+        custom.write_text(custom_db)
+    monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_OFFICIAL", root / "none.yaml")  # the bundled one
+    monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
+    project = root / "project"
+    TestPublisher()._write_project(project)
+    manifest_path = project / "xc7z020" / "pynq" / "manifest.yaml"
+    manifest_path.write_text(yaml.safe_dump({**yaml.safe_load(manifest_path.read_text()), "device_family": family}))
+    _redigest(project)
+
+
+def _collect_family_project(root: Path, caplog: pytest.LogCaptureFixture) -> str:
+    """Collect the project and return what the publisher logged."""
+    import logging
+
+    project = root / "project"
+    idx, _ = load_design_index(project)
+    with caplog.at_level(logging.WARNING, logger="fabricgate.client.publisher"):
+        files = collect_artifacts(project, idx)
+    assert "platform:xc7z020/pynq:manifest" in files
+    return caplog.text
+
+
+def test_collect_artifacts_warns_on_a_device_family_the_board_db_does_not_list(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """A family no board has may be a new device or a typo: push says so and goes on."""
+    _family_project(tmp_path, "xc7z02", monkeypatch)
+    logged = _collect_family_project(tmp_path, caplog)
+    assert "xc7z020/pynq/manifest.yaml: device_family 'xc7z02' is not the family of any board in the Board DB" in logged
+
+
+@pytest.mark.parametrize(
+    "custom_db",
+    [
+        None,
+        "version: fabricgate-boarddb/v1\nboards:\n"
+        "  - {board_id: my-board, display_name: Mine, device_family: xc7z02}\n",
+    ],
+    ids=["official", "custom"],
+)
+def test_collect_artifacts_does_not_warn_on_a_device_family_the_board_db_lists(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, custom_db: str | None
+) -> None:
+    _family_project(tmp_path, "xc7z020" if custom_db is None else "xc7z02", monkeypatch, custom_db)
+    assert _collect_family_project(tmp_path, caplog) == ""
+
+
+def test_collect_artifacts_skips_the_family_check_with_a_damaged_board_db(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The check is advice: an unreadable custom.yaml does not stop the push (pull's fallback ignores it too)."""
+    _family_project(tmp_path, "xc7z02", monkeypatch, custom_db="boards: [\n")
+    assert _collect_family_project(tmp_path, caplog) == ""
+
+
+def test_collect_artifacts_refuses_a_device_family_not_in_board_id_form(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _family_project(tmp_path, "XC7Z020", monkeypatch)
+    idx, _ = load_design_index(tmp_path / "project")
+    with pytest.raises(ValueError, match="device_family"):
+        collect_artifacts(tmp_path / "project", idx)
+
+
+# ============================================================================
 # publisher — nanopynq .npq check
 # ============================================================================
 

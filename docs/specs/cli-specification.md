@@ -264,7 +264,7 @@ Published: fabricgate/blink:1.0.0 (2 platforms)
 
 **Validation before upload:**
 - Design Index schema validation
-- All Platform Manifests schema validation
+- All Platform Manifests schema validation. A `device_family` that is not the family of any board in the Board DB prints a warning and is pushed as is (platform-manifest-schema.md §2.10)
 - All artifact files exist and match declared SHA-256 digests
 - Every file push reads from the project (the index, `README.md`, manifests, artifacts, the attestation bundle) is a regular file inside the project directory: a symbolic link, a path that resolves outside the project (through a symlinked directory) or a directory is refused (exit 3)
 - Artifact and attestation bundle names are plain file names, none of them reserved (`manifest.yaml`, `manifest.yml`, `manifest.json`, `deps`, `shell`) and none used twice in one manifest (case-insensitive), so that `pull` can place them side by side (client-behavior.md §10.3)
@@ -312,7 +312,7 @@ Published: myns/my-design:1.0.0 (1 platform)
 | `fabricgate push --yes` + board-specific デザイン | エラー：`--yes requires axi-only design` |
 | `custom-*` の `nanopynq` プラットフォームを含む | 昇格を提案しない（`.npq` がボードの名前を持ち、書き換えないため）。`--yes` はエラー（exit 1）。SDK の `board_override` も exit 3 で断る。昇格先のボードの名前で `.npq` を作り直して push する |
 | 複数の `custom-*` プラットフォーム | 全て axi-only かつ同じ device family のときだけ昇格を提案し、まとめて昇格する。`--yes` で family が異なる、または昇格先が他のプラットフォームと同じ ID になる場合はエラー |
-| 昇格先の `generic-{device_family}` が board ID として不正（例: manifest の `device_family` に大文字を含む） | 昇格を提案せず、そのまま push する。`--yes` はエラー（exit 1）で、何も送らない。SDK の `board_override` も exit 3 で断る |
+| 昇格先の `generic-{device_family}` が board ID として不正（例: board ID `custom-a--b` から取った family が `a-`。manifest の `device_family` は board ID の形でなければ push 自体が exit 3） | 昇格を提案せず、そのまま push する。`--yes` はエラー（exit 1）で、何も送らない。SDK の `board_override` も exit 3 で断る |
 
 `custom-*` でない通常ボード、`design_portability: board-specific`、または `io-constrained` の場合はプロンプト不要。
 

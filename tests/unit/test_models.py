@@ -1111,6 +1111,51 @@ class TestNanopynqManifest:
             NanopynqManifest.model_validate(data)
 
 
+def _linux_fpgamgr_manifest_data() -> dict:
+    data = _pynq_manifest_data()
+    del data["artifacts"]["hwh"]
+    return {**data, "runtime": "linux-fpgamgr"}
+
+
+_MANIFEST_DATA = pytest.mark.parametrize(
+    "data",
+    [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _nanopynq_manifest_data, _programmer_manifest_data],
+    ids=lambda make: make()["runtime"],
+)
+
+
+class TestDeviceFamilyForm:
+    """#243: device_family has the form of a board ID, so generic-{device_family} is a valid board ID."""
+
+    @_MANIFEST_DATA
+    @pytest.mark.parametrize("family", ["Zynq-7000", "XCZU7EV", "xczu_7ev", "-xczu7ev", "xczu7ev-", "xc zu7ev", ""])
+    def test_rejects_a_family_that_is_not_in_board_id_form(self, data, family):
+        with pytest.raises(ValidationError, match="device_family"):
+            parse_platform_manifest(yaml.safe_dump({**data(), "device_family": family}))
+
+    @_MANIFEST_DATA
+    @pytest.mark.parametrize("family", ["xczu7ev", "gw1n-9c", "ice40up5k", "x", None])
+    def test_accepts_a_family_in_board_id_form_or_none(self, data, family):
+        manifest = parse_platform_manifest(yaml.safe_dump({**data(), "device_family": family}))
+        assert manifest.device_family == family
+
+    @_MANIFEST_DATA
+    def test_family_may_be_omitted(self, data):
+        assert parse_platform_manifest(yaml.safe_dump(data())).device_family is None
+
+    @_MANIFEST_DATA
+    @pytest.mark.parametrize(("family", "read"), [("Zynq-7000", None), ("", None), ("xczu7ev", "xczu7ev")])
+    def test_a_published_manifest_reads_a_family_not_in_board_id_form_as_none(self, data, family, read):
+        """pull and verify read versions pushed before the form was checked."""
+        manifest = parse_platform_manifest(yaml.safe_dump({**data(), "device_family": family}), published=True)
+        assert manifest.device_family == read
+
+    def test_a_published_manifest_is_checked_otherwise(self):
+        content = yaml.safe_dump({**_pynq_manifest_data(), "device_family": "Zynq-7000", "board": "ZCU104"})
+        with pytest.raises(ValidationError, match="board"):
+            parse_platform_manifest(content, published=True)
+
+
 class TestDiscriminatedUnion:
     def test_pynq_dispatch(self):
         import yaml

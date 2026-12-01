@@ -206,6 +206,22 @@ def test_platform_manifest_rejects_unknown_runtime() -> None:
     assert errors
 
 
+@pytest.mark.parametrize("family", ["XCZU7EV", "xczu_7ev", "xczu7ev-", ""])
+def test_platform_manifest_rejects_a_device_family_that_is_not_in_board_id_form(family: str) -> None:
+    data = _yaml(FIXTURES / "sample_manifest.yaml")
+    data["device_family"] = family
+    errors = list(Draft202012Validator(_schema("platform-manifest.schema.json")).iter_errors(data))
+    assert errors
+
+
+def test_bundled_board_db_families_are_valid_manifest_families() -> None:
+    """build copies these into manifests, and generic-{device_family} must stay a board ID (#243)."""
+    validator = Draft202012Validator(_schema("platform-manifest.schema.json"))
+    data = _yaml(FIXTURES / "sample_manifest.yaml")
+    for board in _bundled_board_db()["boards"]:
+        assert not list(validator.iter_errors({**data, "device_family": board["device_family"]})), board["board_id"]
+
+
 def test_board_db_rejects_bad_board_id() -> None:
     data = _bundled_board_db()
     data["boards"][0]["board_id"] = "Bad_ID"  # uppercase/underscore violate the pattern
