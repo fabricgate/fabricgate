@@ -29,9 +29,9 @@ dependencies = [
   "email-validator>=2.2",
   "httpx2>=2.12",                  # security: GHSA-8xx6-hgc6-gc2m, GHSA-pf96-p4fj-6566, GHSA-h4x7-gw46-3wm6, GHSA-7mj9-2mp8-4m2p, GHSA-f2fp-rgf2-35cp
   # The response deadline wraps httpcore2's network backend through private attributes of httpx2 and httpcore2.
-  # Widen only after tests/unit/test_registry_client.py passes on the new version. httpx2 requires the httpcore2
-  # of its own version, so this holds httpx2 at 2.16 too.
-  "httpcore2>=2.16.2,<2.17",
+  # Tested on 2.16.2 and 2.17.0; widen only after tests/unit/test_registry_client.py passes on the new version.
+  # httpx2 requires the httpcore2 of its own version, so this limits httpx2 to the same range.
+  "httpcore2>=2.16.2,<2.18",
   "keyring>=25.0",
   "pydantic>=2.8",
   "pydantic-settings>=2.14.2",     # security: GHSA-4xgf-cpjx-pc3j
