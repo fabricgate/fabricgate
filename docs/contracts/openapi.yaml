@@ -1265,8 +1265,7 @@ paths:
       tags:
       - auth
       summary: Token Exchange
-      description: Proxy token exchange to broker (authorization_code, refresh_token,
-        device_code grants).
+      description: Proxy token exchange to broker (refresh_token and device_code grants).
       operationId: token_exchange_api_v1_oauth_token_post
       requestBody:
         content:
