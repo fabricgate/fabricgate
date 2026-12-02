@@ -191,12 +191,17 @@ def _default_namespace_from_scopes(scopes: list[str]) -> str | None:
     return None
 
 
-def _quota_warning_message(response: QuotaResponse) -> str | None:
+def quota_warning_message(response: QuotaResponse) -> str | None:
+    """Return a warning message when storage or design quota usage is >= 80%."""
     if response.storage.used_percent >= 80:
         return "Approaching quota limit"
     if response.designs.limit > 0 and (response.designs.used / response.designs.limit * 100) >= 80:
         return "Approaching quota limit"
     return None
+
+
+# Internal backward-compatible alias.
+_quota_warning_message = quota_warning_message
 
 
 def _normalize_base_version(namespace: str, design: str, base: str) -> str:

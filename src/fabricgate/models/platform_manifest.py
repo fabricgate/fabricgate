@@ -9,7 +9,7 @@ Supports four runtimes via a discriminated union on the ``runtime`` field:
 
 import logging
 import posixpath
-from typing import TYPE_CHECKING, Annotated, Literal, Self, Union
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, Union
 
 from pydantic import ConfigDict, Discriminator, Field, Tag, TypeAdapter, ValidationError, model_validator
 
@@ -175,22 +175,77 @@ class Attestation(FabricGateModel):
 
 
 # ---------------------------------------------------------------------------
-# Validators shared by the runtime manifests
+# Base model shared by all runtime manifests
 # ---------------------------------------------------------------------------
 
+_SCHEMA_HEAD_PROPERTIES = ("schema", "runtime", "board", "device_family", "design_ref", "artifacts")
+_SCHEMA_TAIL_PROPERTIES = (
+    "bitstream_type",
+    "status",
+    "design_portability",
+    "shell_dependency",
+    "tool_requirements",
+    "attestation",
+    "interfaces",
+    "dependencies",
+)
 
-class _ManifestValidators:
-    """Model validators common to every runtime manifest.
 
-    A plain mixin rather than a base model: the fields stay declared in each
-    manifest class, so the generated JSON Schema keeps its property order.
+def _reorder_manifest_schema_properties(schema: dict[str, Any]) -> None:
+    """Keep generated JSON Schema properties in the canonical wire-contract order.
+
+    Pydantic places inherited base-class fields before subclass fields; this
+    restores ``head + runtime-specific + tail`` order so the published
+    ``platform-manifest.schema.json`` stays byte-for-byte identical.
     """
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return
+    ordered: dict[str, Any] = {}
+    for key in _SCHEMA_HEAD_PROPERTIES:
+        if key in props:
+            ordered[key] = props[key]
+    for key, val in props.items():
+        if key not in _SCHEMA_HEAD_PROPERTIES and key not in _SCHEMA_TAIL_PROPERTIES:
+            ordered[key] = val
+    for key in _SCHEMA_TAIL_PROPERTIES:
+        if key in props:
+            ordered[key] = props[key]
+    schema["properties"] = ordered
+
+
+class PlatformManifestBase(FabricGateModel):
+    """Common fields, configuration, and validators shared by all runtime manifests."""
+
+    model_config = ConfigDict(
+        populate_by_name=True,
+        extra="ignore",
+        json_schema_extra=_reorder_manifest_schema_properties,
+    )
 
     if TYPE_CHECKING:
         runtime: str
         artifacts: "PynqArtifacts | LinuxFpgamgrArtifacts | NanopynqArtifacts | ProgrammerArtifacts"
-        bitstream_type: str | None
-        shell_dependency: ShellDependency | None
+
+    schema_: str = Field(
+        alias="schema",
+        default="fabricgate-platform/v1",
+        pattern=r"^fabricgate-platform/v1$",
+    )
+    board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
+    device_family: DeviceFamily | None = None
+    design_ref: DesignRef
+    bitstream_type: str | None = Field(
+        default=None,
+        pattern=r"^(shell|partial)$",
+    )
+    status: Literal["deprecated", "yanked"] | None = None
+    design_portability: Literal["axi-only", "board-specific", "io-constrained"] | None = None
+    shell_dependency: ShellDependency | None = None
+    tool_requirements: list[ToolRequirement] = Field(default_factory=list)
+    attestation: Attestation | None = None
+    interfaces: list[Interface] = Field(default_factory=list)
+    dependencies: list[Dependency] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="after")
     def validate_shell_dependency_consistency(self) -> Self:
@@ -221,33 +276,12 @@ class PynqArtifacts(FabricGateModel):
     dtbo: ArtifactRef | None = None
 
 
-class PynqManifest(_ManifestValidators, FabricGateModel):
+class PynqManifest(PlatformManifestBase):
     """Platform Manifest — pynq runtime."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    schema_: str = Field(
-        alias="schema",
-        default="fabricgate-platform/v1",
-        pattern=r"^fabricgate-platform/v1$",
-    )
     runtime: Literal["pynq"] = "pynq"
-    board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: DeviceFamily | None = None
-    design_ref: DesignRef
     artifacts: PynqArtifacts
     pynq_version: str | None = None
-    bitstream_type: str | None = Field(
-        default=None,
-        pattern=r"^(shell|partial)$",
-    )
-    status: Literal["deprecated", "yanked"] | None = None
-    design_portability: Literal["axi-only", "board-specific", "io-constrained"] | None = None
-    shell_dependency: ShellDependency | None = None
-    tool_requirements: list[ToolRequirement] = Field(default_factory=list)
-    attestation: Attestation | None = None
-    interfaces: list[Interface] = Field(default_factory=list)
-    dependencies: list[Dependency] = Field(default_factory=list, max_length=20)
 
 
 # ---------------------------------------------------------------------------
@@ -277,34 +311,13 @@ class LinuxFpgamgrArtifacts(FabricGateModel):
     modules: list[KernelModule] = Field(default_factory=list)
 
 
-class LinuxFpgamgrManifest(_ManifestValidators, FabricGateModel):
+class LinuxFpgamgrManifest(PlatformManifestBase):
     """Platform Manifest — linux-fpgamgr runtime."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    schema_: str = Field(
-        alias="schema",
-        default="fabricgate-platform/v1",
-        pattern=r"^fabricgate-platform/v1$",
-    )
     runtime: Literal["linux-fpgamgr"] = "linux-fpgamgr"
-    board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: DeviceFamily | None = None
-    design_ref: DesignRef
     artifacts: LinuxFpgamgrArtifacts
     kernel_version: str | None = None
     post_load: PostLoad | None = None
-    bitstream_type: str | None = Field(
-        default=None,
-        pattern=r"^(shell|partial)$",
-    )
-    status: Literal["deprecated", "yanked"] | None = None
-    design_portability: Literal["axi-only", "board-specific", "io-constrained"] | None = None
-    shell_dependency: ShellDependency | None = None
-    tool_requirements: list[ToolRequirement] = Field(default_factory=list)
-    attestation: Attestation | None = None
-    interfaces: list[Interface] = Field(default_factory=list)
-    dependencies: list[Dependency] = Field(default_factory=list, max_length=20)
 
 
 # ---------------------------------------------------------------------------
@@ -328,32 +341,11 @@ class NanopynqArtifacts(FabricGateModel):
     metadata: ArtifactRef
 
 
-class NanopynqManifest(_ManifestValidators, FabricGateModel):
+class NanopynqManifest(PlatformManifestBase):
     """Platform Manifest — nanopynq runtime (Phase 3)."""
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    schema_: str = Field(
-        alias="schema",
-        default="fabricgate-platform/v1",
-        pattern=r"^fabricgate-platform/v1$",
-    )
     runtime: Literal["nanopynq"] = "nanopynq"
-    board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: DeviceFamily | None = None
-    design_ref: DesignRef
     artifacts: NanopynqArtifacts
-    bitstream_type: str | None = Field(
-        default=None,
-        pattern=r"^(shell|partial)$",
-    )
-    status: Literal["deprecated", "yanked"] | None = None
-    design_portability: Literal["axi-only", "board-specific", "io-constrained"] | None = None
-    shell_dependency: ShellDependency | None = None
-    tool_requirements: list[ToolRequirement] = Field(default_factory=list)
-    attestation: Attestation | None = None
-    interfaces: list[Interface] = Field(default_factory=list)
-    dependencies: list[Dependency] = Field(default_factory=list, max_length=20)
 
     @model_validator(mode="before")
     @classmethod
@@ -396,7 +388,7 @@ class ProgrammerArtifacts(FabricGateModel):
     bitstream: ArtifactRef
 
 
-class ProgrammerManifest(_ManifestValidators, FabricGateModel):
+class ProgrammerManifest(PlatformManifestBase):
     """Platform Manifest — programmer runtime.
 
     The bitstream is written to the FPGA by a host-side programming tool
@@ -405,29 +397,8 @@ class ProgrammerManifest(_ManifestValidators, FabricGateModel):
     recorded in the manifest.
     """
 
-    model_config = ConfigDict(populate_by_name=True, extra="ignore")
-
-    schema_: str = Field(
-        alias="schema",
-        default="fabricgate-platform/v1",
-        pattern=r"^fabricgate-platform/v1$",
-    )
     runtime: Literal["programmer"] = "programmer"
-    board: str = Field(pattern=r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?$")
-    device_family: DeviceFamily | None = None
-    design_ref: DesignRef
     artifacts: ProgrammerArtifacts
-    bitstream_type: str | None = Field(
-        default=None,
-        pattern=r"^(shell|partial)$",
-    )
-    status: Literal["deprecated", "yanked"] | None = None
-    design_portability: Literal["axi-only", "board-specific", "io-constrained"] | None = None
-    shell_dependency: ShellDependency | None = None
-    tool_requirements: list[ToolRequirement] = Field(default_factory=list)
-    attestation: Attestation | None = None
-    interfaces: list[Interface] = Field(default_factory=list)
-    dependencies: list[Dependency] = Field(default_factory=list, max_length=20)
 
 
 # ---------------------------------------------------------------------------
