@@ -280,11 +280,7 @@ def _build_nanopynq(
     except OSError as exc:
         click.echo(f"Error: Cannot read {npq_path.name} or {bitstream_file}: {exc}", err=True)
         exit_with(FailureKind.INFRA)
-    try:
-        entry = BoardDb.load().lookup(board)
-    except (OSError, ValueError) as exc:
-        click.echo(f"Error: Board DB load failed: {exc}", err=True)
-        exit_with(FailureKind.INFRA)
+    entry = _load_board_db().lookup(board)
     click.echo(f"  board: {sanitize(board)}, bitstream: {bitstream_file}")
 
     click.echo("")
@@ -514,14 +510,23 @@ def _parse_hwh_and_report(hwh_path: Path) -> HwhInfo:
     return hwh_info
 
 
+def _load_board_db() -> BoardDb:
+    """Load the Board DB, exiting 3 on schema/validation errors and 4 on I/O errors."""
+    try:
+        return BoardDb.load()
+    except ValueError as exc:
+        click.echo(f"Error: Board DB load failed: {exc}", err=True)
+        # INVALID: Board DB file is readable but invalid UTF-8 / YAML / schema (ADR-008).
+        exit_with(FailureKind.INVALID)
+    except OSError as exc:
+        click.echo(f"Error: Board DB load failed: {exc}", err=True)
+        # INFRA: failed to read local Board DB (ADR-008 exit-code standard).
+        exit_with(FailureKind.INFRA)
+
+
 def _choose_board(hwh_info: HwhInfo) -> tuple[str, str | None]:
     """Return ``(board_id, device_family)``, asking before using a board that is not in the Board DB."""
-    try:
-        db = BoardDb.load()
-    except (OSError, ValueError) as exc:
-        click.echo(f"Error: Board DB load failed: {exc}", err=True)
-        # INFRA: failed to load local Board DB (ADR-008 exit-code standard).
-        exit_with(FailureKind.INFRA)
+    db = _load_board_db()
 
     if not hwh_info.boardpart:
         click.echo("  → No BOARDPART; cannot look up board")

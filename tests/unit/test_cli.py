@@ -4816,9 +4816,18 @@ def _make_build_args(tmp_path: Path, mode: str) -> list[str]:
 
 
 @pytest.mark.parametrize("mode", ["hwh", "npq"])
-@pytest.mark.parametrize("exc", [OSError("cannot open"), ValueError("bad board db")], ids=["oserror", "valueerror"])
-def test_build_board_db_load_error_exits_4(monkeypatch, tmp_path: Path, mode: str, exc: Exception) -> None:
-    """#274: (OSError, ValueError) from BoardDb.load exits 4 with 'Board DB load failed' in both build paths."""
+@pytest.mark.parametrize(
+    ("exc", "expected_code"),
+    [
+        (OSError("cannot open"), 4),
+        (ValueError("bad board db"), 3),
+    ],
+    ids=["oserror-exit4", "valueerror-exit3"],
+)
+def test_build_board_db_load_error_exit_code(
+    monkeypatch, tmp_path: Path, mode: str, exc: Exception, expected_code: int
+) -> None:
+    """#275: BoardDb.load OSError exits 4 (INFRA) and ValueError exits 3 (INVALID) in both build paths."""
 
     def _raise(**_kw: object) -> None:
         raise exc
@@ -4826,8 +4835,27 @@ def test_build_board_db_load_error_exits_4(monkeypatch, tmp_path: Path, mode: st
     monkeypatch.setattr("fabricgate.cli.commands.build.BoardDb.load", staticmethod(_raise))
     args = _make_build_args(tmp_path, mode)
     result = CliRunner().invoke(main, args)
-    assert result.exit_code == 4, result.output
+    assert result.exit_code == expected_code, result.output
     assert f"Board DB load failed: {exc}" in result.stderr
+
+
+@pytest.mark.parametrize("mode", ["hwh", "npq"])
+def test_build_board_db_schema_violation_exits_3(monkeypatch, tmp_path: Path, mode: str) -> None:
+    """#275: a readable Board DB custom.yaml that breaks the schema exits 3 (INVALID)."""
+    custom = tmp_path / "custom.yaml"
+    custom.write_text(
+        "version: fabricgate-boarddb/v1\n"
+        "boards:\n"
+        "  - board_id: my-board\n"
+        "    display_name: My Board\n"
+        "    device_family: Zynq-7000\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr("fabricgate.models.board_db._DEFAULT_CUSTOM", custom)
+    args = _make_build_args(tmp_path, mode)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 3, result.output
+    assert f"Board DB load failed: {custom}:" in result.stderr
 
 
 @pytest.mark.parametrize("mode", ["hwh", "npq"])

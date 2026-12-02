@@ -558,10 +558,10 @@ class TestBuildCmd:
         assert (tmp_path / "my-design" / "fabricgate-index.yaml").exists()
         assert (tmp_path / "my-design" / "zcu104" / "pynq" / "manifest.yaml").exists()
 
-    def test_exit_4_for_a_custom_yaml_family_not_in_board_id_form(
+    def test_exit_3_for_a_custom_yaml_family_not_in_board_id_form(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """#257: the Board DB refuses such a custom.yaml when it is loaded (#243 made build exit 3 on the manifest)."""
+        """#257/#275: the Board DB refuses such a custom.yaml when loaded, exiting 3 (INVALID)."""
         src = tmp_path / "vivado"
         src.mkdir()
         self._make_hwh_file(src)
@@ -576,7 +576,7 @@ class TestBuildCmd:
             [str(src), "--namespace", "myns", "--version", "1.0.0"],
             input="myns/my-design\n1.0.0\npynq\nLED blink\n\n",
         )
-        assert result.exit_code == 4, result.output
+        assert result.exit_code == 3, result.output
         assert f"Board DB load failed: {custom}: 1 validation error" in result.output  # #263: names the file
         assert "boards.0.device_family" in result.output
         assert "XCZU7EV" in result.output
@@ -587,8 +587,28 @@ class TestBuildCmd:
         result = runner.invoke(build_cmd, [str(tmp_path)])
         assert result.exit_code == 1
 
-    def test_exit_4_when_board_db_load_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        """Board DB load failure → exit 4 (INFRA, ADR-008; previously 2)."""
+    def test_exit_4_when_board_db_io_fails(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Board DB I/O failure → exit 4 (INFRA, ADR-008)."""
+        src = tmp_path / "vivado"
+        src.mkdir()
+        self._make_hwh_file(src)
+        monkeypatch.chdir(tmp_path)
+
+        def _raise(**_kw: object) -> BoardDb:
+            raise OSError("cannot read board db")
+
+        monkeypatch.setattr(
+            "fabricgate.cli.commands.build.BoardDb",
+            type("FakeBoardDb", (object,), {"load": staticmethod(_raise)}),
+        )
+
+        runner = CliRunner()
+        result = runner.invoke(build_cmd, [str(src), "--namespace", "myns", "--version", "1.0.0"])
+        assert result.exit_code == 4
+        assert "Board DB load failed" in result.output
+
+    def test_exit_3_when_board_db_schema_invalid(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Board DB schema/YAML validation error → exit 3 (INVALID, ADR-008)."""
         src = tmp_path / "vivado"
         src.mkdir()
         self._make_hwh_file(src)
@@ -604,7 +624,7 @@ class TestBuildCmd:
 
         runner = CliRunner()
         result = runner.invoke(build_cmd, [str(src), "--namespace", "myns", "--version", "1.0.0"])
-        assert result.exit_code == 4
+        assert result.exit_code == 3
         assert "Board DB load failed" in result.output
 
     def test_tags_option(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
