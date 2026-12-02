@@ -1349,22 +1349,69 @@ paths:
       tags:
       - auth
       summary: Revoke Token
-      description: Revoke a refresh token via auth broker (RFC 7009).
+      description: 'Revoke a refresh token at the auth broker (RFC 7009).
+
+
+        Send the refresh token, with ``token_type_hint`` ``refresh_token``. Only the
+        refresh token
+
+        stops working. The registry keeps no revocation state for access tokens (JWTs),
+        so it
+
+        accepts them until they expire whatever is sent here: a 200 does not mean
+        an access token
+
+        was invalidated. No authentication is required.
+
+
+        The broker''s status and body are returned as they are. It answers 200 once
+        the token is
+
+        revoked, and also for a token it does not know (RFC 7009 §2.2). The registry''s
+        own errors,
+
+        besides the 413 and 429 any endpoint can return: 422 when the body does not
+        match the
+
+        schema (``token`` missing, empty or not a string), checked before the broker
+
+        configuration; 503 when no broker is configured or it cannot be reached; 500
+        when the
+
+        broker revoked the token but the audit record failed (revoking again is harmless,
+        so retry).
+
+
+        Clients, such as a CLI ``logout``, should treat revocation as best effort:
+        remove the
+
+        local credentials whatever this returns, also when the registry cannot be
+        reached.'
       operationId: revoke_token_api_v1_oauth_revoke_post
       requestBody:
         content:
           application/json:
             schema:
-              additionalProperties: true
-              type: object
-              title: Body
-              default: {}
+              $ref: '#/components/schemas/RevokeRequest'
+        required: true
       responses:
         '200':
           description: Successful Response
           content:
             application/json:
               schema: {}
+        '500':
+          description: Internal Server Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: Service Unavailable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
         '422':
           description: Validation Error
           content:
@@ -4257,6 +4304,26 @@ components:
         a newer
 
         registry adds do not break older clients.'
+    RevokeRequest:
+      properties:
+        token:
+          type: string
+          minLength: 1
+          title: Token
+          description: The refresh token to revoke.
+        token_type_hint:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Token Type Hint
+          description: '``refresh_token`` or ``access_token``. Any other string is
+            ignored (RFC 7009 §2.1); null is the same as omitting it.'
+      type: object
+      required:
+      - token
+      title: RevokeRequest
+      description: Body of ``POST /oauth/revoke`` (RFC 7009 §2.1). Other keys are
+        ignored.
     SearchResponse:
       properties:
         designs:
