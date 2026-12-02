@@ -44,8 +44,8 @@ A given kind of failure produces the same code in every subcommand.
 | 0 | Success | — |
 | 1 | Not found / generic | named resource absent (design / version / namespace / key); unclassified error |
 | 2 | Permission | not authenticated (run `fabricgate login`), 401/403, scope not allowed |
-| 3 | Invalid / conflict | digest mismatch, attestation failure, insecure webhook URL, rate-limited (429), limit exceeded, version conflict |
-| 4 | Infrastructure | network error, server 5xx, local write failure, Board DB load failure, cosign not installed |
+| 3 | Invalid / conflict | digest mismatch, attestation failure, insecure webhook URL, invalid Board DB, rate-limited (429), limit exceeded, version conflict |
+| 4 | Infrastructure | network error, server 5xx, local write failure, Board DB I/O failure, cosign not installed |
 | 5 | Unresolvable selection | platform not found, dependency unresolvable |
 | 6 | Shell not found | partial bitstream shell unresolvable |
 
@@ -467,8 +467,8 @@ Run `fabricgate push ./my-design/` to publish.
 **Exit codes:**
 - 0: 生成成功
 - 1: HWH ファイルが見つからない / HWH パース失敗 / 非 TTY で複数 HWH が見つかり `--hwh` 未指定 / Board DB 未登録ボードの確認プロンプトを中断 / 正しいデザイン名か SemVer のバージョンが入力されないまま入力が終わった
-- 3: 生成した index か manifest が push の検証を通らない / コピー元か書き出し先がシンボリックリンク（何も書かない）
-- 4: Board DB 読み込み失敗 / 生成先ディレクトリへの書き込み・HWH のコピー失敗（infrastructure）
+- 3: Board DB のスキーマ・YAML 検証失敗 / 生成した index か manifest が push の検証を通らない / コピー元か書き出し先がシンボリックリンク（何も書かない）
+- 4: Board DB のファイル I/O 失敗 / 生成先ディレクトリへの書き込み・HWH のコピー失敗（infrastructure）
 
 ---
 

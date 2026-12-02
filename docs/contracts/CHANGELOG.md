@@ -9,6 +9,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Changed
+
+- `fabricgate build` now exits 3 (`INVALID`) instead of 4 (`INFRA`) when the Board DB file can be read but fails UTF-8, YAML, or schema validation (`ValueError`); I/O failures (`OSError`) continue to exit 4 (`INFRA`). No API or schema change.
+
 ## [0.9.0] - 2026-12-01
 
 ### Security
