@@ -16,10 +16,10 @@ from fabricgate.models.common import PlatformId
 from fabricgate.sdk._helpers import (
     ExitKind,
     SDKError,
-    _quota_warning_message,
     _registry_errors,
     _require_token,
     _validate_namespace_name,
+    quota_warning_message,
 )
 
 # A board ID is a platform ID's part before the "/".
@@ -172,7 +172,7 @@ def push(
         quota_warning: str | None = None
         try:
             quota_response = client.get_namespace_quota(ns)
-            quota_warning = _quota_warning_message(quota_response)
+            quota_warning = quota_warning_message(quota_response)
         except RegistryError:
             # The post-publish quota fetch is best-effort: a failed quota
             # lookup (including a transport NetworkError) must not turn a

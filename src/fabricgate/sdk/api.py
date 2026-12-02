@@ -12,7 +12,7 @@ domain submodules:
 from __future__ import annotations
 
 from fabricgate.client import auth  # re-exported so sdk_api.auth resolves for test patches
-from fabricgate.sdk._helpers import ExitKind, FailureKind, SDKError
+from fabricgate.sdk._helpers import ExitKind, FailureKind, SDKError, quota_warning_message
 from fabricgate.sdk.auth import (
     login,
     token_create,
@@ -57,6 +57,7 @@ __all__ = [
     "pull",
     "push",
     "quota",
+    "quota_warning_message",
     "search",
     "stats",
     "token_create",

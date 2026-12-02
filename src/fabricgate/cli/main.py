@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import logging
+import sys
 from pathlib import Path
+from typing import TextIO
 
 import click
 import yaml
@@ -29,6 +32,34 @@ from fabricgate.cli.commands.yank import yank_cmd
 from fabricgate.cli.exit_codes import EXIT_CODE
 from fabricgate.client.config import load_config
 from fabricgate.client.errors import FailureKind
+
+
+class _CliVerboseHandler(logging.StreamHandler[TextIO]):
+    """Stderr handler managed by the CLI ``--verbose`` flag."""
+
+
+def _configure_logging(verbose: bool) -> None:
+    """Configure the ``fabricgate`` logger on stderr when ``--verbose`` is set.
+
+    Scoped to the ``fabricgate`` logger rather than the root logger so third-party
+    HTTP libraries (e.g. ``httpcore2``) do not emit raw request headers containing
+    bearer tokens, and written to ``sys.stderr`` so ``--json`` stdout stays clean.
+    """
+    fg_logger = logging.getLogger("fabricgate")
+    existing = next((h for h in fg_logger.handlers if isinstance(h, _CliVerboseHandler)), None)
+    if not verbose:
+        if existing is not None:
+            fg_logger.removeHandler(existing)
+            fg_logger.setLevel(logging.NOTSET)
+        return
+
+    fg_logger.setLevel(logging.DEBUG)
+    if existing is None:
+        handler = _CliVerboseHandler(sys.stderr)
+        handler.setFormatter(logging.Formatter("%(levelname)s %(name)s: %(message)s"))
+        fg_logger.addHandler(handler)
+    else:
+        existing.setStream(sys.stderr)
 
 
 @click.group()
@@ -59,6 +90,7 @@ def main(
     json_output: bool,
 ) -> None:
     """FabricGate — FPGA design registry CLI."""
+    _configure_logging(verbose)
     try:
         config = load_config()
     # ValueError: a ValidationError, or a UnicodeDecodeError for a file that is not UTF-8.

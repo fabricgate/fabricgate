@@ -9,7 +9,6 @@ import click
 from fabricgate.cli.exit_codes import sdk_errors
 from fabricgate.cli.formatting import format_size, sanitize
 from fabricgate.sdk import api as sdk_api
-from fabricgate.sdk._helpers import _quota_warning_message
 
 _BAR_WIDTH = 32
 
@@ -36,7 +35,7 @@ def quota_cmd(obj: dict[str, object], namespace: str | None) -> None:
         return
 
     used_percent = result.storage.used_percent
-    message = _quota_warning_message(result)
+    message = sdk_api.quota_warning_message(result)
     warning = f"  ⚠ {message}" if message else ""
 
     click.echo(f"Namespace: {sanitize(result.namespace)}")

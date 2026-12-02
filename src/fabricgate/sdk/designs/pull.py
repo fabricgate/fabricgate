@@ -164,6 +164,7 @@ def verify(
     platform: str | None = None,
     offline: bool = False,
     registry: str = "https://registry.fabricgate.dev/api/v1",
+    token: str | None = None,
 ) -> VerificationResult:
     """Verify a pulled design directory, with its dependencies and shell.
 
@@ -180,7 +181,7 @@ def verify(
         raise SDKError("--ref and --platform cannot be combined with --offline.", code=ExitKind.INVALID)
     target_dir = Path(directory)
     with _registry_errors():  # the client is built here, so a malformed registry URL is an INVALID SDKError
-        registry_client = nullcontext() if offline else RegistryClient(base_url=registry)
+        registry_client = nullcontext() if offline else RegistryClient(base_url=registry, token=token)
     with registry_client as client:
         result, manifest = _verify_dir(client, target_dir, ref=ref, platform=platform)
         checked_deps = [_verify_dir(client, d, path_ref=_path_ref(d)) for d in _pulled_dirs(target_dir, "deps")]

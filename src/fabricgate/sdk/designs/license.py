@@ -13,6 +13,7 @@ def license_check(
     tool: list[str] | None = None,
     edition: str | None = None,
     registry: str = "https://registry.fabricgate.dev/api/v1",
+    token: str | None = None,
 ) -> LicenseCheckInfo:
     """Check tool requirements for a design version.
 
@@ -26,6 +27,8 @@ def license_check(
         Edition to check (e.g. ``"standard"``).
     registry:
         Base URL for the registry API.
+    token:
+        Optional bearer token for authenticated requests.
 
     Returns
     -------
@@ -34,7 +37,7 @@ def license_check(
     """
     namespace, design, version = _parse_design_ref(design_ref)
 
-    with _registry_errors(), RegistryClient(base_url=registry) as client:
+    with _registry_errors(), RegistryClient(base_url=registry, token=token) as client:
         resp = client.license_check(namespace, design, version, tool, edition)
 
     tool_reqs = [

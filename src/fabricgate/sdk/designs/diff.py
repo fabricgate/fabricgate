@@ -13,10 +13,11 @@ def diff(
     base: str,
     platform: str | None = None,
     registry: str = "https://registry.fabricgate.dev/api/v1",
+    token: str | None = None,
 ) -> VersionDiffResponse:
     """Fetch metadata diff between two versions of a design."""
     namespace, design, version = _parse_design_ref(design_ref)
     base_version = _normalize_base_version(namespace, design, base)
 
-    with _registry_errors(), RegistryClient(base_url=registry) as client:
+    with _registry_errors(), RegistryClient(base_url=registry, token=token) as client:
         return client.get_version_diff(namespace, design, version, base_version, platform)
