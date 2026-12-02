@@ -227,6 +227,16 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _plain_http_refused(url: httpx2.URL) -> InvalidRegistryURLError | None:
+    """The error for sending credentials to *url* over plain http, which is allowed only for the local machine."""
+    if url.scheme == "http" and not _is_loopback(url.host):
+        return InvalidRegistryURLError(
+            f"Refusing to send credentials over plain http to {url.host}. "
+            "Use an https:// registry URL (plain http is allowed only for localhost)."
+        )
+    return None
+
+
 def _incompatible_response(resp: httpx2.Response, expected: str, detail: str) -> IncompatibleResponseError:
     return IncompatibleResponseError(
         f"The registry's response (HTTP {resp.status_code}, {len(resp.content)} bytes) "
@@ -441,6 +451,35 @@ def _presigned_urls() -> Iterator[None]:
         yield
     finally:
         _presigned.reset(token)
+
+
+_unlogged: ContextVar[bool] = ContextVar("fabricgate_unlogged_requests", default=False)
+
+
+class _UnloggedFilter(logging.Filter):
+    """Drops httpx2's and httpcore2's records inside :func:`_unlogged_requests`."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _unlogged.get()
+
+
+_UNLOGGED_FILTER = _UnloggedFilter()
+
+
+@contextmanager
+def _unlogged_requests() -> Iterator[None]:
+    """Keep the requests in the block out of httpx2's and httpcore2's logs, whatever the server answers.
+
+    For a request whose body is a secret: the status line (httpx2's INFO record) and the response headers (httpcore2's
+    DEBUG trace) come from the server and could echo it.
+    """
+    for name in ("httpx2", *_HTTPCORE_LOGGERS):
+        logging.getLogger(name).addFilter(_UNLOGGED_FILTER)  # on first use, not at import; again is a no-op
+    token = _unlogged.set(True)
+    try:
+        yield
+    finally:
+        _unlogged.reset(token)
 
 
 class _ReadDeadline(httpx2.SyncByteStream):
@@ -734,12 +773,10 @@ class RegistryClient:
                 f"Invalid registry URL: unsupported scheme {url.scheme!r}. Use an https:// registry URL."
             )
         # credentials=True: no token is sent yet, but one is received (the login device flow).
-        if (token or credentials) and url.scheme == "http" and not _is_loopback(url.host):
+        refused = _plain_http_refused(url) if token or credentials else None
+        if refused is not None:
             self._client.close()
-            raise InvalidRegistryURLError(
-                f"Refusing to send credentials over plain http to {url.host}. "
-                "Use an https:// registry URL (plain http is allowed only for localhost)."
-            )
+            raise refused
         _hold_to_deadline(self._client)
 
     def close(self) -> None:
@@ -976,6 +1013,27 @@ class RegistryClient:
             scopes=oauth.scope.split(),
             refresh_token=oauth.refresh_token,
         )
+
+    def revoke_token(self, refresh_token: str) -> None:
+        """Revoke *refresh_token* at the auth broker (``POST /oauth/revoke``, RFC 7009). No authentication is needed.
+
+        Only the refresh token stops working: an access token stays valid until it expires. An answer other than 200
+        raises :class:`RegistryError`: an error response, also the broker's own passed through, or another 2xx
+        (:class:`NetworkError`). Plain http to a host that is not the local machine raises
+        :class:`InvalidRegistryURLError` before anything is sent, also for a client built without ``credentials=True``.
+        httpx2 and httpcore2 log nothing of this request: what the server answers could echo the token.
+        """
+        refused = _plain_http_refused(self._client.base_url)
+        if refused is not None:
+            raise refused
+        with _unlogged_requests():
+            resp = self._request(
+                "POST", "/oauth/revoke", json={"token": refresh_token, "token_type_hint": "refresh_token"}
+            )
+        if resp.status_code != 200:
+            # RFC 7009 §2.2 answers 200 for a revoked token, also one the broker does not know; another 2xx confirms
+            # nothing.
+            raise _unexpected_response(resp, "200 OK")
 
     # ---- Publish ----
 
