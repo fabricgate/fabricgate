@@ -499,18 +499,21 @@ class TestRevokeToken:
             _make_client(httpx2.MockTransport(_handler)).revoke_token("rt-456")
         assert sent == []
 
-    def test_keeps_the_token_out_of_httpcore2_debug_logs(
-        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    @pytest.mark.parametrize(
+        "head",
+        ["302 Found\r\nLocation: https://sso.test/?t={secret}", "503 {secret}"],
+        ids=["location", "reason-phrase"],
+    )
+    def test_keeps_the_request_out_of_httpx2_and_httpcore2_logs(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, head: str
     ) -> None:
-        """At DEBUG level, httpcore2 logs response headers, here a Location that echoes the token. A real socket:
-        MockTransport bypasses httpcore2."""
+        """The status line (httpx2's INFO record) and the response headers (httpcore2's DEBUG trace) come from the
+        server and could echo the token. A real socket: MockTransport bypasses httpcore2."""
 
         def _serve(conn) -> None:
             conn.recv(65536)
-            conn.sendall(
-                f"HTTP/1.1 302 Found\r\nLocation: https://sso.test/?t={_SECRET}\r\n"
-                "Connection: close\r\nContent-Length: 0\r\n\r\n".encode()
-            )
+            response = f"HTTP/1.1 {head.format(secret=_SECRET)}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"
+            conn.sendall(response.encode())
 
         with (
             _server(_serve, monkeypatch) as registry_url,
@@ -518,13 +521,16 @@ class TestRevokeToken:
             caplog.at_level(logging.DEBUG, logger="httpcore2"),
             caplog.at_level(logging.DEBUG, logger="httpx2"),
             RegistryClient(base_url=registry_url, credentials=True, timeout=5) as client,
-            pytest.raises(NetworkError),
+            pytest.raises(RegistryError),
         ):
             client.revoke_token(_SECRET)
 
-        assert any("POST" in record.getMessage() for record in caplog.records)  # httpx2 still logs the request
+        assert [record for record in caplog.records if record.name.startswith(("httpx2", "httpcore2"))] == []
         assert "HEAD" not in caplog.text
-        assert "HEAD" not in repr([record.args for record in caplog.records])
+        # Only this request is left out.
+        with caplog.at_level(logging.INFO), httpx2.Client(transport=_transport(200, {})) as other:
+            other.get("https://example.test/after")
+        assert any("GET https://example.test/after " in record.getMessage() for record in caplog.records)
 
 
 # ---------------------------------------------------------------------------

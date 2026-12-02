@@ -453,6 +453,35 @@ def _presigned_urls() -> Iterator[None]:
         _presigned.reset(token)
 
 
+_unlogged: ContextVar[bool] = ContextVar("fabricgate_unlogged_requests", default=False)
+
+
+class _UnloggedFilter(logging.Filter):
+    """Drops httpx2's and httpcore2's records inside :func:`_unlogged_requests`."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        return not _unlogged.get()
+
+
+_UNLOGGED_FILTER = _UnloggedFilter()
+
+
+@contextmanager
+def _unlogged_requests() -> Iterator[None]:
+    """Keep the requests in the block out of httpx2's and httpcore2's logs, whatever the server answers.
+
+    For a request whose body is a secret: the status line (httpx2's INFO record) and the response headers (httpcore2's
+    DEBUG trace) come from the server and could echo it.
+    """
+    for name in ("httpx2", *_HTTPCORE_LOGGERS):
+        logging.getLogger(name).addFilter(_UNLOGGED_FILTER)  # on first use, not at import; again is a no-op
+    token = _unlogged.set(True)
+    try:
+        yield
+    finally:
+        _unlogged.reset(token)
+
+
 class _ReadDeadline(httpx2.SyncByteStream):
     """A response body that fails as a read timeout once its request's :class:`_Deadline` has passed.
 
@@ -992,13 +1021,12 @@ class RegistryClient:
         raises :class:`RegistryError`: an error response, also the broker's own passed through, or another 2xx
         (:class:`NetworkError`). Plain http to a host that is not the local machine raises
         :class:`InvalidRegistryURLError` before anything is sent, also for a client built without ``credentials=True``.
+        httpx2 and httpcore2 log nothing of this request: what the server answers could echo the token.
         """
         refused = _plain_http_refused(self._client.base_url)
         if refused is not None:
             raise refused
-        # The guard also keeps httpcore2's DEBUG trace of the response headers out of the log: a redirect's Location
-        # can echo the token.
-        with _presigned_urls():
+        with _unlogged_requests():
             resp = self._request(
                 "POST", "/oauth/revoke", json={"token": refresh_token, "token_type_hint": "refresh_token"}
             )
