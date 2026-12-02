@@ -693,16 +693,28 @@ def _unusable_url(base_url: str, exc: Exception) -> InvalidRegistryURLError:
     except (httpx2.InvalidURL, ValueError):
         return InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}")
     if isinstance(exc, ImportError):
-        detail = "a SOCKS proxy needs the socksio package, which is not installed"
-    else:
-        detail = (
-            "a proxy URL is not a valid http, https, socks5 or socks5h URL "
-            "(percent-encode special characters in its user name or password)"
-        )
+        return _proxy_settings_error("a SOCKS proxy needs the socksio package, which is not installed")
+    return _proxy_settings_error(
+        "a proxy URL is not a valid http, https, socks5 or socks5h URL "
+        "(percent-encode special characters in its user name or password)"
+    )
+
+
+def _proxy_settings_error(detail: str) -> InvalidRegistryURLError:
+    """The error for a proxy setting that cannot be used. It names the settings and quotes no part of a proxy URL."""
     return InvalidRegistryURLError(
         f"Cannot use the proxy settings: {detail}. Check HTTP_PROXY, HTTPS_PROXY and ALL_PROXY, also in lowercase, "
         "or the system's proxy settings if none of them is set."
     )
+
+
+def _idna_encodes(url: httpx2.URL) -> bool:
+    """Whether *url*'s host passes the IDNA encoding the socket layer applies when connecting."""
+    try:
+        url.raw_host.decode("ascii").encode("idna")
+    except UnicodeError:
+        return False
+    return True
 
 
 _P = ParamSpec("_P")
@@ -721,7 +733,20 @@ def _transport_errors(method: Callable[_P, _T]) -> Callable[_P, _T]:
         try:
             return method(*args, **kwargs)
         except (httpx2.InvalidURL, UnicodeError) as exc:
-            failure: RegistryError = InvalidRegistryURLError(f"Invalid registry URL: {exc}")
+            # A host IDNA cannot encode fails only when connecting: if not the registry's, then a proxy's.
+            # The requests send no header of their own, so the UnicodeError comes from neither a header nor the token.
+            client = args[0] if args else None
+            if (
+                isinstance(exc, UnicodeError)
+                and isinstance(client, RegistryClient)
+                and _idna_encodes(client._client.base_url)
+            ):
+                failure: RegistryError = _proxy_settings_error(
+                    "a proxy host name cannot be encoded with IDNA, such as one with an empty label "
+                    "or a label longer than 63 characters"
+                )
+            else:
+                failure = InvalidRegistryURLError(f"Invalid registry URL: {exc}")
         except httpx2.HTTPError as exc:
             failure = _network_error(exc)
         raise failure from None

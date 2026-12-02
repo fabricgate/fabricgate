@@ -4728,17 +4728,30 @@ def test_malformed_registry_url_exits_3(args: list[str]) -> None:
 
 @pytest.mark.parametrize(
     "proxy",
-    ["socks://127.0.0.1:1080/", "socks5://127.0.0.1:1080/", "http://alice:Pw0rd/X@127.0.0.1:3128"],
-    ids=["unknown-scheme", "socksio-missing", "slash-in-password"],
+    [
+        "socks://127.0.0.1:1080/",
+        "socks5://127.0.0.1:1080/",
+        "http://alice:Pw0rd/X@127.0.0.1:3128",
+        "http://alice:Pw0rd@a..b:3128",
+    ],
+    ids=["unknown-scheme", "socksio-missing", "slash-in-password", "idna-host"],
 )
 def test_unusable_proxy_setting_exits_3(monkeypatch, proxy: str) -> None:
-    """#296: a traceback (exit 1), or an "Invalid registry URL" that quoted a part of the proxy password."""
+    """#296: a traceback (exit 1), or an "Invalid registry URL" that quoted a part of the proxy password.
+
+    #298: a proxy host IDNA cannot encode fails only when connecting, and was blamed on the registry URL.
+    """
     import sys
+
+    def _no_dns(host, *args, **kwargs):
+        host.encode("idna")  # fails before any DNS request
+        pytest.fail(f"{host} was looked up")
 
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setitem(sys.modules, "socksio", None)
+    monkeypatch.setattr("socket.getaddrinfo", _no_dns)
 
     result = CliRunner().invoke(main, ["--registry", _CLOSED["FG_REGISTRY"], "search", "foo"], env={"ALL_PROXY": proxy})
 

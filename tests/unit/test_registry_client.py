@@ -1706,6 +1706,54 @@ def test_a_malformed_registry_url_is_reported_before_the_proxy_settings(monkeypa
     assert str(exc_info.value) == "Invalid registry URL 'https://registry.example:80a/api/v1': Invalid port: '80a'"
 
 
+def _no_dns(host: str, *args: object, **kwargs: object) -> None:
+    """getaddrinfo's IDNA encoding, which fails before any DNS request; any host that encodes fails the test."""
+    host.encode("idna")
+    pytest.fail(f"{host} was looked up")
+
+
+@pytest.mark.parametrize("host", ["a..b", "a" * 64 + ".test"], ids=["empty-label", "long-label"])
+def test_a_proxy_host_idna_cannot_encode_names_the_proxy_settings(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    """#298: it fails only when connecting, as a UnicodeError. The registry host encodes, so it is the proxy."""
+    import socket
+
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    _only_proxy(monkeypatch, "HTTPS_PROXY", f"http://alice:Pw0rd@{host}:3128")
+    monkeypatch.setattr(socket, "getaddrinfo", _no_dns)
+
+    with (
+        RegistryClient(base_url="https://registry.test/api/v1") as client,
+        pytest.raises(InvalidRegistryURLError) as exc_info,
+    ):
+        client.get_version("ns", "d", "1.0.0")
+
+    message = str(exc_info.value)
+    assert message.startswith("Cannot use the proxy settings: a proxy host name cannot be encoded with IDNA")
+    for part in ("alice", "Pw0rd", host, "registry.test"):
+        assert part not in message
+    assert exc_info.value.kind == FailureKind.INVALID
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
+def test_a_registry_host_idna_cannot_encode_is_still_the_registry_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same failure for the registry's own host still names the registry URL."""
+    import socket
+
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    _only_proxy(monkeypatch, "NO_PROXY", "*")
+    monkeypatch.setattr(socket, "getaddrinfo", _no_dns)
+
+    with (
+        RegistryClient(base_url="https://a..b/api/v1") as client,
+        pytest.raises(InvalidRegistryURLError, match=r"^Invalid registry URL: "),
+    ):
+        client.get_version("ns", "d", "1.0.0")
+
+
 @pytest.mark.parametrize(
     ("status", "body", "content_type", "expected"),
     [
