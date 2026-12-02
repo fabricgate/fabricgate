@@ -1645,6 +1645,67 @@ def test_a_malformed_registry_url_is_invalid_configuration() -> None:
     assert exc_info.value.kind == FailureKind.INVALID
 
 
+def _only_proxy(monkeypatch: pytest.MonkeyPatch, name: str, value: str) -> None:
+    """Set one proxy variable, clear the others (the lowercase one wins), and make socksio missing."""
+    import sys
+
+    for each in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(each, raising=False)
+        monkeypatch.delenv(each.lower(), raising=False)
+    monkeypatch.setenv(name, value)
+    monkeypatch.setitem(sys.modules, "socksio", None)
+
+
+_BAD_URL = "a proxy URL is not a valid http, https, socks5 or socks5h URL"
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "detail"),
+    [
+        ("ALL_PROXY", "socks://alice:Pw0rd@proxy.test:1080/", _BAD_URL),
+        ("https_proxy", "ftp://alice:Pw0rd@proxy.test:21/", _BAD_URL),
+        ("HTTPS_PROXY", "http://alice:Pw0rd/X@proxy.test:3128", _BAD_URL),
+        ("HTTP_PROXY", "http://alice:Pw0rd@proxy.test:80a/", _BAD_URL),
+        ("all_proxy", "http://alice:Pw0rd@xn--ls8hé.test/", _BAD_URL),
+        ("HTTPS_PROXY", "socks5://alice:Pw0rd@proxy.test:1080/", "a SOCKS proxy needs the socksio package"),
+    ],
+    ids=["socks-scheme", "ftp-scheme", "slash-in-password", "bad-port", "bad-idna", "socksio-missing"],
+)
+def test_a_proxy_setting_httpx2_cannot_use_is_invalid_configuration(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str, detail: str
+) -> None:
+    """#296: no ValueError or ImportError, not blamed on the registry URL, and no part of the proxy URL quoted."""
+    from fabricgate.client.errors import FailureKind
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    _only_proxy(monkeypatch, name, value)
+
+    with pytest.raises(InvalidRegistryURLError) as exc_info:
+        RegistryClient(base_url="https://registry.test/api/v1")
+
+    message = str(exc_info.value)
+    assert message.startswith(f"Cannot use the proxy settings: {detail}")
+    assert "HTTPS_PROXY" in message
+    for part in ("alice", "Pw0rd", "proxy.test", "xn--", "registry.test"):
+        assert part not in message
+    assert exc_info.value.kind == FailureKind.INVALID
+    # httpx2's error quotes the proxy URL; it must not stay reachable through the chain.
+    assert exc_info.value.__cause__ is None
+    assert exc_info.value.__context__ is None
+
+
+def test_a_malformed_registry_url_is_reported_before_the_proxy_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    """httpx2 parses the registry URL first, so its error is about the registry URL, which is quoted as before."""
+    from fabricgate.client.registry_client import InvalidRegistryURLError
+
+    _only_proxy(monkeypatch, "ALL_PROXY", "socks://proxy.test:1080/")
+
+    with pytest.raises(InvalidRegistryURLError) as exc_info:
+        RegistryClient(base_url="https://registry.example:80a/api/v1")
+
+    assert str(exc_info.value) == "Invalid registry URL 'https://registry.example:80a/api/v1': Invalid port: '80a'"
+
+
 @pytest.mark.parametrize(
     ("status", "body", "content_type", "expected"),
     [

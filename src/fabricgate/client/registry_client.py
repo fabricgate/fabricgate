@@ -114,7 +114,8 @@ class NetworkError(RegistryError):
 class InvalidRegistryURLError(RegistryError):
     """Raised when the registry URL (``--registry`` / ``FG_REGISTRY`` / config) cannot be used.
 
-    Either it is not a URL, or it is plain ``http://`` to another host while a token would be sent.
+    Either it is not a URL, or it is plain ``http://`` to another host while a token would be sent, or a proxy
+    setting (``HTTP_PROXY``, ``HTTPS_PROXY``, ``ALL_PROXY`` or the system's) cannot be used to reach it.
 
     It is invalid configuration, not a transport failure: ``kind`` is ``FailureKind.INVALID``.
     """
@@ -681,6 +682,29 @@ def _network_error(exc: httpx2.HTTPError | OSError, doing: str = "") -> NetworkE
     return NetworkError(f"{message}: {detail}" if detail else message)
 
 
+def _unusable_url(base_url: str, exc: Exception) -> InvalidRegistryURLError:
+    """The error for an ``httpx2.Client()`` that refused *base_url* or a proxy setting with *exc*.
+
+    httpx2 parses the registry URL first. A proxy URL can carry a password, and httpx2's text quotes a part of the
+    URL, so the message for a proxy quotes neither.
+    """
+    try:
+        httpx2.URL(base_url)
+    except (httpx2.InvalidURL, ValueError):
+        return InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}")
+    if isinstance(exc, ImportError):
+        detail = "a SOCKS proxy needs the socksio package, which is not installed"
+    else:
+        detail = (
+            "a proxy URL is not a valid http, https, socks5 or socks5h URL "
+            "(percent-encode special characters in its user name or password)"
+        )
+    return InvalidRegistryURLError(
+        f"Cannot use the proxy settings: {detail}. Check HTTP_PROXY, HTTPS_PROXY and ALL_PROXY, also in lowercase, "
+        "or the system's proxy settings if none of them is set."
+    )
+
+
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
@@ -758,9 +782,10 @@ class RegistryClient:
             # The SSL context is built here, so an SSL_CERT_FILE that does not exist
             # fails before any request; report it like other transport failures.
             failure: RegistryError | None = _network_error(exc)
-        except (httpx2.InvalidURL, UnicodeError) as exc:
-            # A typo in the port or a host that cannot be encoded as IDNA is invalid configuration.
-            failure = InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}")
+        except (httpx2.InvalidURL, ValueError, ImportError) as exc:
+            # A typo in the port or a host that cannot be encoded as IDNA is invalid configuration, in the registry
+            # URL or in a proxy URL httpx2 reads from the environment here.
+            failure = _unusable_url(base_url, exc)
         else:
             failure = None
         if failure is not None:

@@ -4726,6 +4726,29 @@ def test_malformed_registry_url_exits_3(args: list[str]) -> None:
     assert result.exception is None or isinstance(result.exception, SystemExit)
 
 
+@pytest.mark.parametrize(
+    "proxy",
+    ["socks://127.0.0.1:1080/", "socks5://127.0.0.1:1080/", "http://alice:Pw0rd/X@127.0.0.1:3128"],
+    ids=["unknown-scheme", "socksio-missing", "slash-in-password"],
+)
+def test_unusable_proxy_setting_exits_3(monkeypatch, proxy: str) -> None:
+    """#296: a traceback (exit 1), or an "Invalid registry URL" that quoted a part of the proxy password."""
+    import sys
+
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setitem(sys.modules, "socksio", None)
+
+    result = CliRunner().invoke(main, ["--registry", _CLOSED["FG_REGISTRY"], "search", "foo"], env={"ALL_PROXY": proxy})
+
+    assert result.exit_code == 3, result.output
+    assert "Cannot use the proxy settings" in result.stderr
+    assert "Invalid registry URL" not in result.stderr
+    assert "Pw0rd" not in result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+
+
 _INDEX = (
     "schema: fabricgate-index/v1\nname: ns/x\nversion: 1.0.0\n"
     "platforms:\n  - platform: zcu104/pynq\n    digest: sha256:" + "a" * 64 + "\n"
