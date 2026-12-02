@@ -227,6 +227,16 @@ def _is_loopback(host: str) -> bool:
         return False
 
 
+def _plain_http_refused(url: httpx2.URL) -> InvalidRegistryURLError | None:
+    """The error for sending credentials to *url* over plain http, which is allowed only for the local machine."""
+    if url.scheme == "http" and not _is_loopback(url.host):
+        return InvalidRegistryURLError(
+            f"Refusing to send credentials over plain http to {url.host}. "
+            "Use an https:// registry URL (plain http is allowed only for localhost)."
+        )
+    return None
+
+
 def _incompatible_response(resp: httpx2.Response, expected: str, detail: str) -> IncompatibleResponseError:
     return IncompatibleResponseError(
         f"The registry's response (HTTP {resp.status_code}, {len(resp.content)} bytes) "
@@ -734,12 +744,10 @@ class RegistryClient:
                 f"Invalid registry URL: unsupported scheme {url.scheme!r}. Use an https:// registry URL."
             )
         # credentials=True: no token is sent yet, but one is received (the login device flow).
-        if (token or credentials) and url.scheme == "http" and not _is_loopback(url.host):
+        refused = _plain_http_refused(url) if token or credentials else None
+        if refused is not None:
             self._client.close()
-            raise InvalidRegistryURLError(
-                f"Refusing to send credentials over plain http to {url.host}. "
-                "Use an https:// registry URL (plain http is allowed only for localhost)."
-            )
+            raise refused
         _hold_to_deadline(self._client)
 
     def close(self) -> None:
@@ -982,9 +990,18 @@ class RegistryClient:
 
         Only the refresh token stops working: an access token stays valid until it expires. An answer other than 200
         raises :class:`RegistryError`: an error response, also the broker's own passed through, or another 2xx
-        (:class:`NetworkError`).
+        (:class:`NetworkError`). Plain http to a host that is not the local machine raises
+        :class:`InvalidRegistryURLError` before anything is sent, also for a client built without ``credentials=True``.
         """
-        resp = self._request("POST", "/oauth/revoke", json={"token": refresh_token, "token_type_hint": "refresh_token"})
+        refused = _plain_http_refused(self._client.base_url)
+        if refused is not None:
+            raise refused
+        # The guard also keeps httpcore2's DEBUG trace of the response headers out of the log: a redirect's Location
+        # can echo the token.
+        with _presigned_urls():
+            resp = self._request(
+                "POST", "/oauth/revoke", json={"token": refresh_token, "token_type_hint": "refresh_token"}
+            )
         if resp.status_code != 200:
             # RFC 7009 §2.2 answers 200 for a revoked token, also one the broker does not know; another 2xx confirms
             # nothing.

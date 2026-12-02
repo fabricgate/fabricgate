@@ -793,8 +793,11 @@ it is unset.
 
 From Python, `fabricgate.client.delete_credentials(registry)` removes the saved credentials the same
 way and returns the `removed_from` list; it does not revoke anything.
-`RegistryClient(registry, credentials=True).revoke_token(refresh_token)` sends the revocation and
-raises `RegistryError` for any answer other than 200.
+`RegistryClient(registry).revoke_token(refresh_token)` sends the revocation and raises `RegistryError`
+for any answer other than 200. It refuses plain http to a host that is not the local machine
+(`InvalidRegistryURLError`, before anything is sent), also on a client built without
+`credentials=True`, and keeps httpcore2's DEBUG trace of the response, whose headers could echo the
+token, out of the log.
 
 **Exit codes:**
 

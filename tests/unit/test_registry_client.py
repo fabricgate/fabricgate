@@ -457,7 +457,7 @@ class TestRevokeToken:
             sent.append(request)
             return httpx2.Response(200, content=body)
 
-        _make_client(httpx2.MockTransport(_handler)).revoke_token("rt-456")
+        _https_client(_handler, token=None).revoke_token("rt-456")
 
         (request,) = sent
         assert (request.method, request.url.path) == ("POST", "/api/v1/oauth/revoke")
@@ -468,7 +468,7 @@ class TestRevokeToken:
     def test_another_2xx_does_not_confirm_the_revocation(self, status: int) -> None:
         """RFC 7009 §2.2 answers 200, also for a token the broker does not know."""
         with pytest.raises(NetworkError, match=f"HTTP {status}"):
-            _make_client(_transport(status, b"")).revoke_token("rt-456")
+            _https_client(lambda _r: httpx2.Response(status), token=None).revoke_token("rt-456")
 
     @pytest.mark.parametrize(
         ("status", "body", "code"),
@@ -480,10 +480,51 @@ class TestRevokeToken:
     def test_an_error_response_raises_registry_error(self, status: int, body: dict, code: str) -> None:
         """The registry's own errors and the broker's passed-through body both raise."""
         with pytest.raises(RegistryError) as excinfo:
-            _make_client(_transport(status, body)).revoke_token("rt-456")
+            _https_client(lambda _r: httpx2.Response(status, json=body), token=None).revoke_token("rt-456")
 
         assert excinfo.value.status_code == status
         assert excinfo.value.error is not None and excinfo.value.error.error.code == code
+
+    def test_refuses_plain_http_to_another_host(self) -> None:
+        """Also for a client built without credentials=True: the refresh token goes in the body."""
+        from fabricgate.client.registry_client import InvalidRegistryURLError
+
+        sent: list[httpx2.Request] = []
+
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(request)
+            return httpx2.Response(200)
+
+        with pytest.raises(InvalidRegistryURLError, match="plain http to test"):
+            _make_client(httpx2.MockTransport(_handler)).revoke_token("rt-456")
+        assert sent == []
+
+    def test_keeps_the_token_out_of_httpcore2_debug_logs(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        """At DEBUG level, httpcore2 logs response headers, here a Location that echoes the token. A real socket:
+        MockTransport bypasses httpcore2."""
+
+        def _serve(conn) -> None:
+            conn.recv(65536)
+            conn.sendall(
+                f"HTTP/1.1 302 Found\r\nLocation: https://sso.test/?t={_SECRET}\r\n"
+                "Connection: close\r\nContent-Length: 0\r\n\r\n".encode()
+            )
+
+        with (
+            _server(_serve, monkeypatch) as registry_url,
+            caplog.at_level(logging.DEBUG),
+            caplog.at_level(logging.DEBUG, logger="httpcore2"),
+            caplog.at_level(logging.DEBUG, logger="httpx2"),
+            RegistryClient(base_url=registry_url, credentials=True, timeout=5) as client,
+            pytest.raises(NetworkError),
+        ):
+            client.revoke_token(_SECRET)
+
+        assert any("POST" in record.getMessage() for record in caplog.records)  # httpx2 still logs the request
+        assert "HEAD" not in caplog.text
+        assert "HEAD" not in repr([record.args for record in caplog.records])
 
 
 # ---------------------------------------------------------------------------
