@@ -4751,7 +4751,7 @@ def test_unusable_proxy_setting_exits_3(monkeypatch, proxy: str) -> None:
         monkeypatch.delenv(name, raising=False)
         monkeypatch.delenv(name.lower(), raising=False)
     monkeypatch.setitem(sys.modules, "socksio", None)
-    monkeypatch.setattr("socket.getaddrinfo", _no_dns)
+    monkeypatch.setattr("_socket.getaddrinfo", _no_dns)  # under socket.getaddrinfo, which the client looks for
 
     result = CliRunner().invoke(main, ["--registry", _CLOSED["FG_REGISTRY"], "search", "foo"], env={"ALL_PROXY": proxy})
 

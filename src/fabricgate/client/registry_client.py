@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import ssl
+import traceback
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -717,6 +718,17 @@ def _idna_encodes(url: httpx2.URL) -> bool:
     return True
 
 
+def _raised_resolving_a_host(exc: BaseException) -> bool:
+    """Whether *exc* came from ``socket.getaddrinfo``, which encodes the host name with IDNA when connecting.
+
+    Not from the type or the text: Python 3.11, 3.12 and 3.13 each raise a different one for the same host.
+    """
+    return any(
+        frame.f_code.co_name == "getaddrinfo" and frame.f_globals.get("__name__") == "socket"
+        for frame, _ in traceback.walk_tb(exc.__traceback__)
+    )
+
+
 _P = ParamSpec("_P")
 _T = TypeVar("_T")
 
@@ -733,11 +745,12 @@ def _transport_errors(method: Callable[_P, _T]) -> Callable[_P, _T]:
         try:
             return method(*args, **kwargs)
         except (httpx2.InvalidURL, UnicodeError) as exc:
-            # A host IDNA cannot encode fails only when connecting: if not the registry's, then a proxy's.
-            # The requests send no header of their own, so the UnicodeError comes from neither a header nor the token.
+            # A host IDNA cannot encode fails only when connecting, in getaddrinfo: if not the registry's host,
+            # then a proxy's. Other UnicodeErrors (a file name with a lone surrogate, the progress callback) stay below.
             client = args[0] if args else None
             if (
                 isinstance(exc, UnicodeError)
+                and _raised_resolving_a_host(exc)
                 and isinstance(client, RegistryClient)
                 and _idna_encodes(client._client.base_url)
             ):
