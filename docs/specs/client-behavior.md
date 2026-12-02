@@ -182,7 +182,7 @@ Platform Manifest の `dependencies[]`（および partial の shell、§9）を
 クライアントの責務:
 
 - サーバが返す依存リストは**topological 順（依存が依存元より先）**に整列済みである。クライアントはこの順に**逐次ダウンロードすべき**であり、独自の topological sort は不要（依存のループは `client/puller.py` の `_fetch_dependencies`、呼び出し元は `pull_design`）。
-- 各依存は `target/deps/{namespace}/{design}/{version}/` に展開する（`puller.py` の `_fetch_dependencies`）。namespace・design・version をそれぞれ別のディレクトリ階層にする。DesignName は各セグメントにハイフンを含められるため、`{namespace}-{design}-{version}` のようにハイフンで連結すると `a-b/c:1.0.0` と `a/b-c:1.0.0` が同じディレクトリになり、manifest と成果物が上書き・混在する。
+- 各依存は `target/deps/{namespace}/{design}/{version}/{board_id}/{runtime}/` に展開する（`puller.py` の `_fetch_dependencies`）。namespace・design・version・board_id・runtime をそれぞれ別のディレクトリ階層にし、各セグメントの形式（`DesignName`・`SemVer`・`PlatformId`）を検証する。ハイフン連結による衝突（`a-b/c` と `a/b-c`）を防ぐとともに、同一デザインの同一バージョンを複数の platform（例: `board-a/pynq` と `board-b/pynq`）向けに同時解決した場合でも manifest と成果物が上書き・混在しないようにするため。
 
 サーバ側解決の保証（再実装の参考）:
 
@@ -227,7 +227,7 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 - マニフェストの `design_ref` と `runtime` は、要求した ref（依存・shell ではサーバーが解決した ref）と一致しなければならない。`board` は platform ID の board と一致しない正当なケースがあるため照合しない。
 - どの依存と shell を取得するかはサーバーが決めるので、それが署名済みの宣言どおりかも照合する。同じ署名者が署名した別のマニフェスト（旧版や別 design）への差し替えを防ぐため。ルート・依存・shell のマニフェストをすべて取得・検証してから照合し、通った後でアーティファクトをダウンロードする（失敗したらアーティファクトを 1 つも書き込まない）:
   - shell: ルートの `shell_dependency` と名前・バージョン（`=` を除く）が一致し、shell マニフェストが固定された `sha256` のアーティファクトを持つこと。ルートが shell を固定しているのにサーバーが shell を返さない場合、固定していないのに返した場合も失敗とする。
-  - 依存: ルートの `dependencies` から始め、宣言の名前・制約・platform(省略時はルートの platform。サーバーの解決と同じく、宣言元の platform ではない)を満たす依存を受け入れ、受け入れた依存の宣言も加えていく。同じ design が 2 つ以上返された場合は失敗とする(サーバーは 1 design 1 バージョンに解決する)。最後まで受け入れられない依存があれば失敗とする（サーバーの順序と `required_by` は信用しない）。受け入れた宣言のうち optional でないものが欠けている場合、取得したバージョンが制約を満たさない場合も失敗とする。
+  - 依存: ルートの `dependencies` から始め、宣言の名前・制約・platform(省略時はルートの platform。サーバーの解決と同じく、宣言元の platform ではない)を満たす依存を受け入れ、受け入れた依存の宣言も加えていく。解決キーは `(name, platform)` であり、同一 design が異なる platform 向けに返された場合はそれぞれ独立して受け入れ、同じ `(name, platform)` が 2 つ以上返された場合は失敗とする。最後まで受け入れられない依存があれば失敗とする（サーバーの順序と `required_by` は信用しない）。受け入れた宣言のうち optional でないものが対応する platform で欠けている場合、取得したバージョンが制約を満たさない場合も失敗とする。
   - `--deps-only` でも、宣言を得るためにルートマニフェストを取得して署名を検証する（ルートはディスクに書かない）。`--no-deps` / `--no-shell` で取得しないものは照合しない。
 - digest 検証（§10.1）を無効にした pull では使えない。署名はマニフェストだけを保証し、アーティファクトとの結び付きは digest に依存するため。
 - レジストリは bundle ファイルを `artifacts/{bundle}` で配信できなければならない。配信されない場合、bundle の取得が失敗し pull はエラーになる。
@@ -263,9 +263,9 @@ shell 依存の宣言形式（`name`/`version`/`board_id`/`runtime` 等）は [p
 target/
   <root artifacts>
   deps/
-    {namespace}/{design}/{version}/   # 依存ごと（§8）
+    {namespace}/{design}/{version}/{board_id}/{runtime}/   # 依存ごと（§8）
   shell/
-    {namespace}/{design}/{version}/   # partial の shell（§9）
+    {namespace}/{design}/{version}/                        # partial の shell（§9）
 ```
 
 SDK は独自の配置を採ってよい。
