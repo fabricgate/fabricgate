@@ -8,6 +8,7 @@ import json
 import logging
 import re
 import ssl
+import traceback
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -693,15 +694,38 @@ def _unusable_url(base_url: str, exc: Exception) -> InvalidRegistryURLError:
     except (httpx2.InvalidURL, ValueError):
         return InvalidRegistryURLError(f"Invalid registry URL {base_url!r}: {exc}")
     if isinstance(exc, ImportError):
-        detail = "a SOCKS proxy needs the socksio package, which is not installed"
-    else:
-        detail = (
-            "a proxy URL is not a valid http, https, socks5 or socks5h URL "
-            "(percent-encode special characters in its user name or password)"
-        )
+        return _proxy_settings_error("a SOCKS proxy needs the socksio package, which is not installed")
+    return _proxy_settings_error(
+        "a proxy URL is not a valid http, https, socks5 or socks5h URL "
+        "(percent-encode special characters in its user name or password)"
+    )
+
+
+def _proxy_settings_error(detail: str) -> InvalidRegistryURLError:
+    """The error for a proxy setting that cannot be used. It names the settings and quotes no part of a proxy URL."""
     return InvalidRegistryURLError(
         f"Cannot use the proxy settings: {detail}. Check HTTP_PROXY, HTTPS_PROXY and ALL_PROXY, also in lowercase, "
         "or the system's proxy settings if none of them is set."
+    )
+
+
+def _idna_encodes(url: httpx2.URL) -> bool:
+    """Whether *url*'s host passes the IDNA encoding the socket layer applies when connecting."""
+    try:
+        url.raw_host.decode("ascii").encode("idna")
+    except UnicodeError:
+        return False
+    return True
+
+
+def _raised_resolving_a_host(exc: BaseException) -> bool:
+    """Whether *exc* came from ``socket.getaddrinfo``, which encodes the host name with IDNA when connecting.
+
+    Not from the type or the text: Python 3.11, 3.12 and 3.13 each raise a different one for the same host.
+    """
+    return any(
+        frame.f_code.co_name == "getaddrinfo" and frame.f_globals.get("__name__") == "socket"
+        for frame, _ in traceback.walk_tb(exc.__traceback__)
     )
 
 
@@ -721,7 +745,21 @@ def _transport_errors(method: Callable[_P, _T]) -> Callable[_P, _T]:
         try:
             return method(*args, **kwargs)
         except (httpx2.InvalidURL, UnicodeError) as exc:
-            failure: RegistryError = InvalidRegistryURLError(f"Invalid registry URL: {exc}")
+            # A host IDNA cannot encode fails only when connecting, in getaddrinfo: if not the registry's host,
+            # then a proxy's. Other UnicodeErrors (a file name with a lone surrogate, the progress callback) stay below.
+            client = args[0] if args else None
+            if (
+                isinstance(exc, UnicodeError)
+                and _raised_resolving_a_host(exc)
+                and isinstance(client, RegistryClient)
+                and _idna_encodes(client._client.base_url)
+            ):
+                failure: RegistryError = _proxy_settings_error(
+                    "a proxy host name cannot be encoded with IDNA, such as one with an empty label "
+                    "or a label longer than 63 characters"
+                )
+            else:
+                failure = InvalidRegistryURLError(f"Invalid registry URL: {exc}")
         except httpx2.HTTPError as exc:
             failure = _network_error(exc)
         raise failure from None
