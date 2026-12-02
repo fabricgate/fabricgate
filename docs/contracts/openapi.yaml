@@ -689,11 +689,13 @@ paths:
         \ bundle that signs the platform\n  manifest (``attestation.bundle``); stored\
         \ like an inline artifact and served from\n  ``artifacts/{bundle}``\n\nSend\
         \ only the parts above. A part whose name has no known kind is rejected with\
-        \ 400\n(``INVALID_REQUEST``), not ignored.\n\nLimits, past which the request\
-        \ is rejected with 413 (``PAYLOAD_TOO_LARGE``):\n- an artifact sent as an\
-        \ ``artifact:`` part, or uploaded beforehand through\n  ``POST .../designs/{design}/uploads``:\
-        \ 256 MB\n- an attestation bundle: 1 MB\n- the Platform Manifest: 256 KiB\n\
-        - the whole request: 512 MB\n- 64 parts"
+        \ 400\n(``INVALID_REQUEST``), not ignored. So is a part only Publish Version\
+        \ takes: ``index``,\n``readme``, or a name with the ``platform:{board_id}/{runtime}:``\
+        \ prefix.\n\nLimits, past which the request is rejected with 413 (``PAYLOAD_TOO_LARGE``):\n\
+        - an artifact sent as an ``artifact:`` part, or uploaded beforehand through\n\
+        \  ``POST .../designs/{design}/uploads``: 256 MB\n- an attestation bundle:\
+        \ 1 MB\n- the Platform Manifest: 256 KiB\n- the whole request: 512 MB\n- 64\
+        \ parts"
       operationId: add_platform_api_v1_namespaces__namespace__designs__design__versions__version__platforms__board_id___runtime__post
       parameters:
       - name: namespace
