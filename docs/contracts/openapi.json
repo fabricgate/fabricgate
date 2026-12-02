@@ -4266,6 +4266,7 @@
             "$ref": "#/components/schemas/MemberRole"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "username",
@@ -6737,6 +6738,7 @@
             "$ref": "#/components/schemas/MemberRole"
           }
         },
+        "additionalProperties": false,
         "type": "object",
         "required": [
           "role"

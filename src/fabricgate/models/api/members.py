@@ -31,8 +31,8 @@ class NamespaceMemberResponse(ApiResponseModel):
 
     The username can differ from it (a user chooses one when the GitHub login is unavailable),
     so this is what tells who the account belongs to."""
-    role: MemberRole
-    joined_at: datetime
+    role: MemberRole = Field(..., strict=False)  # JSON / ORM sends a string
+    joined_at: datetime = Field(..., strict=False)  # JSON sends an ISO 8601 string
 
 
 class NamespaceMembersListResponse(ApiResponseModel):
@@ -46,10 +46,10 @@ class AddMemberRequest(FabricGateModel):
     """Request model to add a new member to a namespace."""
 
     username: str = Field(..., min_length=1, max_length=64)
-    role: MemberRole = Field(...)
+    role: MemberRole = Field(..., strict=False)  # FastAPI validates JSON bodies via dict (str -> StrEnum)
 
 
 class UpdateMemberRoleRequest(FabricGateModel):
     """Request model to update a member's role."""
 
-    role: MemberRole = Field(...)
+    role: MemberRole = Field(..., strict=False)  # FastAPI validates JSON bodies via dict (str -> StrEnum)
