@@ -2731,6 +2731,7 @@ components:
           title: Username
         role:
           $ref: '#/components/schemas/MemberRole'
+      additionalProperties: false
       type: object
       required:
       - username
@@ -4496,6 +4497,7 @@ components:
       properties:
         role:
           $ref: '#/components/schemas/MemberRole'
+      additionalProperties: false
       type: object
       required:
       - role

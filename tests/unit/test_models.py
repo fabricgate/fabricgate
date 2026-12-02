@@ -3269,11 +3269,15 @@ class TestMemberModels:
         with pytest.raises(ValidationError):
             UpdateMemberRoleRequest.model_validate({"role": MemberRole.READ, "extra": 1})
 
-        # strict=True
+        # strict=True on non-enum fields; role accepts string values as FastAPI passes dicts from JSON
         with pytest.raises(ValidationError):
             AddMemberRequest.model_validate({"username": 123, "role": MemberRole.WRITE})
+        assert AddMemberRequest.model_validate({"username": "alice", "role": "write"}).role is MemberRole.WRITE
+        assert UpdateMemberRoleRequest.model_validate({"role": "read"}).role is MemberRole.READ
         with pytest.raises(ValidationError):
-            UpdateMemberRoleRequest.model_validate({"role": "read"})
+            UpdateMemberRoleRequest.model_validate({"role": "superadmin"})
+        with pytest.raises(ValidationError):
+            UpdateMemberRoleRequest.model_validate({"role": 123})
 
     def test_response_models_ignore_extra_and_enforce_strict(self) -> None:
         from types import SimpleNamespace
