@@ -8,11 +8,13 @@ import logging
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx2
 import pytest
 import yaml
 from click.testing import CliRunner
 
 from fabricgate.cli.main import main
+from fabricgate.client.registry_client import RegistryClient
 from fabricgate.models.api.responses import (
     DesignSummary,
     LoginResponse,
@@ -390,7 +392,6 @@ def credential_store(monkeypatch, tmp_path: Path) -> tuple[dict[str, str], Path]
     import keyring
 
     import fabricgate.client.auth as auth_module
-    from fabricgate.client.registry_client import RegistryClient
 
     keychain: dict[str, str] = {}
     monkeypatch.setattr(keyring, "get_password", lambda _svc, user: keychain.get(user))
@@ -399,7 +400,7 @@ def credential_store(monkeypatch, tmp_path: Path) -> tuple[dict[str, str], Path]
     monkeypatch.setattr(auth_module, "_DEFAULT_CRED_PATH", cred_file)
 
     def _no_request(*_args, **_kwargs):
-        raise AssertionError("logout must not contact the registry")
+        raise AssertionError("no request may reach a registry: answer it with _answer_revoke")
 
     monkeypatch.setattr(RegistryClient, "__init__", _no_request)
     return keychain, cred_file
@@ -511,6 +512,228 @@ def test_logout_reports_a_keychain_entry_it_could_not_remove(
     # What it did remove is still reported.
     assert "credentials.json was removed" in " ".join(result.output.split())
     assert json.loads(cred_file.read_text()) == {}
+
+
+# logout revokes the saved refresh token (#294), best effort.
+_REFRESH = "rt_HEAD" + "x" * 24 + "TAIL9"  # made up; neither end may reach the terminal or a log
+_REVOKE_REGISTRY = "http://127.0.0.1:9/api/v1"  # loopback, so plain http is allowed; nothing leaves the machine
+_REAL_CLIENT_INIT = RegistryClient.__init__  # credential_store replaces it
+
+
+def _saved(registry: str, refresh_token: str | None = _REFRESH) -> str:
+    return Credentials(
+        registry=registry,
+        token="tok-saved",
+        expires_at=datetime(2030, 1, 1, tzinfo=UTC),
+        scopes=[],
+        refresh_token=refresh_token,
+    ).model_dump_json()
+
+
+def _answer_revoke(monkeypatch, handler) -> list[httpx2.Request]:
+    """Send logout's requests to *handler* through the real RegistryClient; return the requests sent."""
+    import fabricgate.cli.commands.logout as logout_module
+
+    sent: list[httpx2.Request] = []
+
+    def _record(request: httpx2.Request) -> httpx2.Response:
+        sent.append(request)
+        return handler(request)
+
+    class _Client(RegistryClient):
+        def __init__(self, base_url: str, **kwargs) -> None:
+            assert kwargs == {"credentials": True}  # no token, and plain http to another host is refused
+            _REAL_CLIENT_INIT(self, base_url=base_url, **kwargs)
+            self._client.close()
+            self._client = httpx2.Client(base_url=base_url, transport=httpx2.MockTransport(_record))
+
+    monkeypatch.setattr(logout_module, "RegistryClient", _Client)
+    return sent
+
+
+def _assert_no_refresh_token(*texts: str) -> None:
+    for text in texts:  # in any letter case: the client upper-cases a broker's "error"
+        assert _REFRESH[:7].lower() not in text.lower()
+        assert _REFRESH[-5:].lower() not in text.lower()
+
+
+def test_logout_revokes_the_saved_refresh_token(monkeypatch, credential_store) -> None:
+    """The saved refresh token is revoked, not FABRICGATE_TOKEN, and without authentication."""
+    keychain, _cred_file = credential_store
+    keychain[_REVOKE_REGISTRY] = _saved(_REVOKE_REGISTRY)
+    sent = _answer_revoke(monkeypatch, lambda _request: httpx2.Response(200, json={}))
+
+    result = CliRunner().invoke(
+        main, ["--registry", _REVOKE_REGISTRY, "logout"], env={"FABRICGATE_TOKEN": "tok-from-env"}
+    )
+
+    assert result.exit_code == 0, result.output
+    assert keychain == {}
+    assert "Revoked the refresh token at the registry." in result.stdout
+    assert result.stderr == ""
+    (request,) = sent
+    assert (request.method, request.url.path) == ("POST", "/api/v1/oauth/revoke")
+    assert json.loads(request.content) == {"token": _REFRESH, "token_type_hint": "refresh_token"}
+    assert "authorization" not in request.headers
+    _assert_no_refresh_token(result.output)
+
+
+def test_logout_without_a_refresh_token_sends_nothing(monkeypatch, credential_store) -> None:
+    keychain, _cred_file = credential_store
+    keychain[_REVOKE_REGISTRY] = _saved(_REVOKE_REGISTRY, refresh_token=None)
+    sent = _answer_revoke(monkeypatch, lambda _request: httpx2.Response(200, json={}))
+
+    result = CliRunner().invoke(main, ["--registry", _REVOKE_REGISTRY, "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert keychain == {}
+    assert sent == []
+    assert "Revoked" not in result.output
+    assert result.stderr == ""
+
+
+def _connect_error(request: httpx2.Request) -> httpx2.Response:
+    raise httpx2.ConnectError("connection refused", request=request)
+
+
+_SAID = "server-said"  # in every text the server writes; none of it may be shown
+
+
+@pytest.mark.parametrize(
+    ("handler", "shown"),
+    [
+        (_connect_error, "(Network error: ConnectError (127.0.0.1)"),
+        (
+            lambda _r: httpx2.Response(
+                503, json={"error": {"code": "AUTH_PROVIDER_UNAVAILABLE", "message": f"{_SAID} {_REFRESH}"}}
+            ),
+            "(HTTP 503 AUTH_PROVIDER_UNAVAILABLE)",
+        ),
+        # The broker's own bodies, passed through. The client upper-cases "error" into the code.
+        (
+            lambda _r: httpx2.Response(500, json={"error": "server_error", "error_description": f"{_SAID} {_REFRESH}"}),
+            "(HTTP 500 SERVER_ERROR)",
+        ),
+        # Only codes the client knows are shown: these look like codes, but are the token or a part of it.
+        (lambda _r: httpx2.Response(400, json={"error": _REFRESH}), "(HTTP 400)"),
+        (lambda _r: httpx2.Response(400, json={"error": {"code": _REFRESH[:20].upper(), "message": ""}}), "(HTTP 400)"),
+        (lambda _r: httpx2.Response(400, json={"error": f"{_SAID}: bad request"}), "(HTTP 400)"),
+        (lambda _r: httpx2.Response(502, content=f"<html>{_SAID}</html>".encode()), "(HTTP 502)"),
+        (
+            lambda _r: httpx2.Response(302, headers={"Location": f"https://{_SAID}.example.com/?t={_REFRESH}"}),
+            "(an unexpected response from the registry, such as a redirect)",
+        ),
+        # RFC 7009 §2.2: 200 confirms the revocation, another 2xx does not.
+        (
+            lambda _r: httpx2.Response(204, headers={"Content-Type": _SAID}),
+            "(an unexpected response from the registry, such as a redirect)",
+        ),
+    ],
+    ids=[
+        "network-error",
+        "registry-503",
+        "broker-500",
+        "token-as-code",
+        "part-of-token-as-code",
+        "not-a-code",
+        "proxy-502",
+        "redirect",
+        "204",
+    ],
+)
+def test_logout_removes_the_login_when_revoking_fails(
+    monkeypatch, caplog, credential_store, handler, shown: str
+) -> None:
+    """Revoking is best effort: a warning, and the saved credentials are removed anyway (exit 0)."""
+    keychain, cred_file = credential_store
+    keychain[_REVOKE_REGISTRY] = _saved(_REVOKE_REGISTRY)
+    cred_file.write_text(json.dumps({_REVOKE_REGISTRY: json.loads(_saved(_REVOKE_REGISTRY))}))
+    sent = _answer_revoke(monkeypatch, handler)
+    caplog.set_level(logging.DEBUG)
+
+    result = CliRunner().invoke(main, ["--verbose", "--registry", _REVOKE_REGISTRY, "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert keychain == {}
+    assert json.loads(cred_file.read_text()) == {}
+    assert len(sent) == 1
+    assert "Logged out of" in result.stdout
+    assert "⚠ Warning: the registry did not confirm that the refresh token was revoked" in result.stderr
+    assert shown in result.stderr
+    logged = (caplog.text, repr([record.args for record in caplog.records]))
+    _assert_no_refresh_token(result.output, *logged)
+    assert all(_SAID not in text.lower() for text in (result.output, *logged))
+
+
+def test_logout_does_not_send_the_refresh_token_over_plain_http(monkeypatch, credential_store) -> None:
+    """#235's plain-http login is still removed, but its refresh token is not sent (#223)."""
+    _keychain, cred_file = credential_store
+    reg = "http://registry.invalid/api/v1"
+    cred_file.write_text(json.dumps({reg: json.loads(_saved(reg))}))
+    sent = _answer_revoke(monkeypatch, lambda _request: httpx2.Response(200, json={}))
+
+    result = CliRunner().invoke(main, ["--registry", reg, "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert sent == []
+    assert json.loads(cred_file.read_text()) == {}
+    assert "Refusing to send credentials over plain http" in result.stderr
+    _assert_no_refresh_token(result.output)
+
+
+def test_logout_revokes_the_refresh_token_also_when_the_removal_fails(monkeypatch, credential_store) -> None:
+    """The keychain cannot be read (exit 4), but the file entry it removed held the only copy of the token."""
+    import keyring
+    import keyring.errors
+
+    _keychain, cred_file = credential_store
+    cred_file.write_text(json.dumps({_REVOKE_REGISTRY: json.loads(_saved(_REVOKE_REGISTRY))}))
+
+    def _locked(_svc, _user):
+        raise keyring.errors.KeyringLocked("locked")
+
+    monkeypatch.setattr(keyring, "get_password", _locked)
+    sent = _answer_revoke(monkeypatch, lambda _request: httpx2.Response(200, json={}))
+
+    result = CliRunner().invoke(main, ["--registry", _REVOKE_REGISTRY, "logout"])
+
+    assert result.exit_code == 4
+    assert "keychain" in result.stderr
+    assert json.loads(cred_file.read_text()) == {}
+    assert len(sent) == 1
+
+
+def test_logout_reports_the_removal_when_the_client_cannot_be_built(monkeypatch, credential_store) -> None:
+    """Not only RegistryError: httpx2 refuses a proxy scheme it does not know with a ValueError."""
+    keychain, _cred_file = credential_store
+    keychain[_REVOKE_REGISTRY] = _saved(_REVOKE_REGISTRY)
+    sent = _answer_revoke(monkeypatch, lambda _request: httpx2.Response(200, json={}))
+
+    result = CliRunner().invoke(
+        main,
+        ["--json", "--registry", _REVOKE_REGISTRY, "logout"],
+        # Both cases: a lower-case variable a developer has set would win over the upper-case one.
+        env={"ALL_PROXY": "socks://127.0.0.1:1/", "all_proxy": "socks://127.0.0.1:1/", "NO_PROXY": "", "no_proxy": ""},
+    )
+
+    assert result.exit_code == 0, result.output
+    assert sent == []
+    assert keychain == {}
+    assert json.loads(result.stdout) == {"registry": _REVOKE_REGISTRY, "removed_from": ["keyring"]}
+    assert "⚠ Warning" in result.stderr
+    assert "proxy" in result.stderr
+
+
+def test_logout_json_stays_on_stdout_when_revoking_fails(monkeypatch, credential_store) -> None:
+    keychain, _cred_file = credential_store
+    keychain[_REVOKE_REGISTRY] = _saved(_REVOKE_REGISTRY)
+    _answer_revoke(monkeypatch, _connect_error)
+
+    result = CliRunner().invoke(main, ["--json", "--registry", _REVOKE_REGISTRY, "logout"])
+
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.stdout) == {"registry": _REVOKE_REGISTRY, "removed_from": ["keyring"]}
+    assert "⚠ Warning" in result.stderr
 
 
 # A made-up token: no part of it may reach the terminal (GHSA-2h78-j6cq-3mh7).

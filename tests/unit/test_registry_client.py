@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import time
 import traceback
@@ -444,6 +445,45 @@ class TestTokenExchange:
 
         assert excinfo.value.error is not None
         assert excinfo.value.error.error.message == "access_denied"
+
+
+class TestRevokeToken:
+    @pytest.mark.parametrize("body", [b"", b"{}"])
+    def test_sends_the_refresh_token_without_authentication(self, body: bytes) -> None:
+        """#294: RevokeRequest with the refresh_token hint; the 200 body is not read."""
+        sent: list[httpx2.Request] = []
+
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            sent.append(request)
+            return httpx2.Response(200, content=body)
+
+        _make_client(httpx2.MockTransport(_handler)).revoke_token("rt-456")
+
+        (request,) = sent
+        assert (request.method, request.url.path) == ("POST", "/api/v1/oauth/revoke")
+        assert json.loads(request.content) == {"token": "rt-456", "token_type_hint": "refresh_token"}
+        assert "authorization" not in request.headers
+
+    @pytest.mark.parametrize("status", [202, 204])
+    def test_another_2xx_does_not_confirm_the_revocation(self, status: int) -> None:
+        """RFC 7009 §2.2 answers 200, also for a token the broker does not know."""
+        with pytest.raises(NetworkError, match=f"HTTP {status}"):
+            _make_client(_transport(status, b"")).revoke_token("rt-456")
+
+    @pytest.mark.parametrize(
+        ("status", "body", "code"),
+        [
+            (503, {"error": {"code": "SERVICE_UNAVAILABLE", "message": "no broker"}}, "SERVICE_UNAVAILABLE"),
+            (500, {"error": "server_error", "error_description": "broker failed"}, "SERVER_ERROR"),
+        ],
+    )
+    def test_an_error_response_raises_registry_error(self, status: int, body: dict, code: str) -> None:
+        """The registry's own errors and the broker's passed-through body both raise."""
+        with pytest.raises(RegistryError) as excinfo:
+            _make_client(_transport(status, body)).revoke_token("rt-456")
+
+        assert excinfo.value.status_code == status
+        assert excinfo.value.error is not None and excinfo.value.error.error.code == code
 
 
 # ---------------------------------------------------------------------------

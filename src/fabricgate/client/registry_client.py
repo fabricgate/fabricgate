@@ -977,6 +977,19 @@ class RegistryClient:
             refresh_token=oauth.refresh_token,
         )
 
+    def revoke_token(self, refresh_token: str) -> None:
+        """Revoke *refresh_token* at the auth broker (``POST /oauth/revoke``, RFC 7009). No authentication is needed.
+
+        Only the refresh token stops working: an access token stays valid until it expires. An answer other than 200
+        raises :class:`RegistryError`: an error response, also the broker's own passed through, or another 2xx
+        (:class:`NetworkError`).
+        """
+        resp = self._request("POST", "/oauth/revoke", json={"token": refresh_token, "token_type_hint": "refresh_token"})
+        if resp.status_code != 200:
+            # RFC 7009 §2.2 answers 200 for a revoked token, also one the broker does not know; another 2xx confirms
+            # nothing.
+            raise _unexpected_response(resp, "200 OK")
+
     # ---- Publish ----
 
     def create_artifact_uploads(

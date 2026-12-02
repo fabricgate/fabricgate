@@ -741,6 +741,7 @@ fabricgate logout [--registry <url>]
 $ fabricgate logout
 
 Logged out of https://registry.fabricgate.dev/api/v1: removed the saved credentials from the OS keychain.
+Revoked the refresh token at the registry.
 ```
 
 The credentials saved under the registry URL (§3.6; with or without a trailing `/`) are removed from
@@ -754,23 +755,52 @@ rewritten, the keychain did not remove its entry, or the keychain cannot be read
 The message still says if the entry in `credentials.json` was removed. While the keychain stays
 locked, every logout exits 4 this way; unlock it and run logout again.
 
-No request is sent to the registry, so logout also removes a login for a registry URL that the
-other commands refuse (plain `http://` to a host that is not the local machine, §3.6).
+When the saved credentials have a refresh token, logout then revokes it with
+`POST /api/v1/oauth/revoke` (body `{"token": "<refresh token>", "token_type_hint": "refresh_token"}`,
+no authentication) and prints `Revoked the refresh token at the registry.` Revoking is best effort:
+the credentials are removed first, and when the registry does not answer 200 (a network error, a
+redirect, another 2xx, any 4xx or 5xx from the registry or from the auth broker behind it, a proxy
+setting the client cannot use) logout prints a warning on stderr and keeps its exit code. Only 200
+confirms the revocation (RFC 7009 §2.2; the broker answers 200 also for a token it does not know):
 
-The token is not revoked at the registry; it stays valid until it expires. In the OpenAPI document,
-`POST /api/v1/oauth/logout` only clears the web session cookies, and `POST /api/v1/oauth/revoke`
-defines neither its request body nor whether revoking the refresh token also ends the access token,
-so logout does not use them. `FABRICGATE_TOKEN` (§3.8) is not affected: commands keep sending it
-until it is unset.
+```
+⚠ Warning: the registry did not confirm that the refresh token was revoked (<reason>). It may stay valid until it expires.
+```
 
-From Python, `fabricgate.client.delete_credentials(registry)` does the same and returns the
-`removed_from` list.
+The warning says "may": a 500 can mean the token was revoked but the registry could not record it,
+and a request that timed out may have reached the registry. `<reason>` leaves out the text the
+registry or the auth broker wrote, which is passed through as is and could quote the token:
+
+| Failure | `<reason>` |
+|---|---|
+| 4xx / 5xx | `HTTP <status>`, followed by the error code when it is one the client knows: a registry error code, or an OAuth error of RFC 6749 §5.2 or RFC 7009 §2.2.1 in capitals (`HTTP 503 AUTH_PROVIDER_UNAVAILABLE`, `HTTP 500 SERVER_ERROR`). Any other code, and the error description, are not shown. |
+| Redirect, another 2xx | `an unexpected response from the registry, such as a redirect`, without the `Location` or other headers |
+| Network error | The client's message: the error type, the host and the system's cause (`Network error: ConnectError (127.0.0.1): [Errno 111] Connection refused`) |
+| Other | The message, such as the plain-http refusal below or a proxy setting the client cannot use |
+
+`--verbose` does not log them either. Revoking is also tried when the removal fails (exit 4), since
+the entry in `credentials.json` may already be gone.
+`--json` output is unchanged; the warning goes to stderr.
+
+Removing the credentials sends no request, so logout also removes a login for a registry URL that
+the other commands refuse (plain `http://` to a host that is not the local machine, §3.6). The
+refresh token of such a login is not sent; the warning says so.
+
+Only the refresh token is revoked. The access token is a JWT that the registry accepts until it
+expires, revoked or not. Credentials saved without a refresh token are only removed, without a
+request. `FABRICGATE_TOKEN` (§3.8) is neither revoked nor affected: commands keep sending it until
+it is unset.
+
+From Python, `fabricgate.client.delete_credentials(registry)` removes the saved credentials the same
+way and returns the `removed_from` list; it does not revoke anything.
+`RegistryClient(registry, credentials=True).revoke_token(refresh_token)` sends the revocation and
+raises `RegistryError` for any answer other than 200.
 
 **Exit codes:**
 
 | Code | Condition |
 |------|-----------|
-| 0 | Success, also when no credentials were saved for the registry |
+| 0 | Success, also when no credentials were saved for the registry or the registry did not confirm revoking the refresh token |
 | 3 | `credentials.json` is damaged and no keychain entry was removed (fix or delete the file) |
 | 4 | `credentials.json` cannot be read and no keychain entry was removed; it cannot be rewritten; or the OS keychain did not remove its entry or cannot be read (locked, access denied) |
 
