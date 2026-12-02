@@ -7067,6 +7067,7 @@ def test_verify_checks_same_dependency_for_multiple_platforms(monkeypatch: pytes
         ("test-ns/lib:1.2.0", "zcu104/pynq"),
     ]
     assert all(item.verified for d in result.dependencies for item in d.artifacts)
+    assert result.missing == []
 
 
 def test_verify_fails_for_a_rewritten_dependency(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
@@ -7222,6 +7223,67 @@ def test_verify_lists_a_missing_dependency_of_a_dependency(tmp_path: Path) -> No
     result = sdk_api.verify(tmp_path, offline=True)
 
     assert result.missing == ["test-ns/sub"]
+
+
+def _write_lib_platforms(root: Path, held: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Replace the tree's lib with *held* ({platform: version}); return the registry digests, root at xc7z020/pynq."""
+    import shutil
+
+    digests = _write_tree(root)
+    shutil.rmtree(root / "deps/test-ns/lib")
+    registry = {ref: {"xc7z020/pynq": d} for ref, d in digests.items() if not ref.startswith("test-ns/lib:")}
+    for platform, version in held.items():
+        ref = f"test-ns/lib:{version}"
+        registry.setdefault(ref, {})[platform] = _write_pulled_dir(root / f"deps/test-ns/lib/{version}/{platform}", ref)
+    return registry
+
+
+def test_verify_another_platform_does_not_satisfy_the_root_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A declaration without a platform means the root's: lib on zcu104 does not stand in for xc7z020."""
+    registry = _write_lib_platforms(tmp_path, {"xc7z020/pynq": "0.9.0", "zcu104/pynq": "1.2.0"})
+    _patch_all_rc(monkeypatch, _verify_client(registry)[0])
+
+    with pytest.raises(sdk_api.SDKError, match=r"needs test-ns/lib \^1\.0\.0, but deps/ holds 0\.9\.0\.$") as exc_info:
+        sdk_api.verify(tmp_path)
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_verify_lists_a_dependency_pulled_only_for_another_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    registry = _write_lib_platforms(tmp_path, {"zcu104/pynq": "1.2.0"})
+    _patch_all_rc(monkeypatch, _verify_client(registry)[0])
+
+    result = sdk_api.verify(tmp_path)
+
+    assert [d.checked_platform for d in result.dependencies] == ["zcu104/pynq"]
+    assert result.missing == ["test-ns/lib"]
+
+
+def test_verify_offline_matches_a_declared_platform(tmp_path: Path) -> None:
+    _write_pulled_dir(
+        tmp_path,
+        extra=("dependencies:", "  - name: test-ns/lib", "    version: ^1.0.0", "    platform: zcu104/pynq"),
+    )
+    _write_pulled_dir(tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/pynq", "test-ns/lib:1.2.0")
+
+    assert sdk_api.verify(tmp_path, offline=True).missing == ["test-ns/lib (zcu104/pynq)"]
+
+    _write_pulled_dir(tmp_path / "deps/test-ns/lib/0.9.0/zcu104/pynq", "test-ns/lib:0.9.0")
+    with pytest.raises(sdk_api.SDKError, match=r"\^1\.0\.0 for zcu104/pynq, but deps/ holds 0\.9\.0\.$"):
+        sdk_api.verify(tmp_path, offline=True)
+
+
+def test_verify_offline_takes_any_platform_of_the_root_runtime(tmp_path: Path) -> None:
+    """Offline the root's platform is unknown: the manifest's board (pynq-z2) need not be it (promoted generic-*)."""
+    _write_lib_platforms(tmp_path, {"generic-zynq7/pynq": "1.2.0"})
+
+    result = sdk_api.verify(tmp_path, offline=True)
+
+    assert [d.design_ref for d in result.dependencies] == ["test-ns/lib:1.2.0"]
+    assert result.missing == []
 
 
 @pytest.mark.parametrize("constraint", ["1.0.0 <2.0.0", "^1.0.0 .0"])  # the second one has only digits and dots

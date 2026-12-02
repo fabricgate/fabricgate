@@ -185,30 +185,43 @@ def verify(
         registry_client = nullcontext() if offline else RegistryClient(base_url=registry, token=token)
     with registry_client as client:
         result, manifest = _verify_dir(client, target_dir, ref=ref, platform=platform)
-        checked_deps = [
-            _verify_dir(client, d, path_ref=dep_ref, path_platform=dep_platform)
-            for d in _pulled_dep_dirs(target_dir)
-            for dep_ref, dep_platform in (_dep_path_coords(d),)
-        ]
+        dep_dirs = [(d, *_dep_path_coords(d)) for d in _pulled_dep_dirs(target_dir)]
+        checked_deps = [_verify_dir(client, d, path_ref=r, path_platform=p) for d, r, p in dep_dirs]
         result.dependencies = [checked for checked, _ in checked_deps]
         result.shells = [_verify_dir(client, d, path_ref=_path_ref(d))[0] for d in _pulled_dirs(target_dir, "shell")]
 
     # A checked directory's design_ref equals its path, so this sees exactly the version directories pull creates.
-    pulled: dict[str, list[str]] = {}
-    for checked in result.dependencies:
-        name, version = checked.design_ref.split(":", 1)
-        pulled.setdefault(name, []).append(version)
+    pulled: dict[tuple[str, str], list[str]] = {}
+    for _, dep_ref, dep_platform in dep_dirs:
+        name, version = dep_ref.split(":", 1)
+        pulled.setdefault((name, dep_platform), []).append(version)
+    # A declaration without a platform means the root's, as pull resolves it. Offline that platform is unknown
+    # (the manifest's board can differ from it, e.g. a promoted generic-* platform): any platform of the root's runtime.
+    root_platform = result.checked_platform
     # The root and every dependency declare dependencies; pull resolves them for the root only, not the shell.
     for declarer, declared in [(result, manifest), *checked_deps]:
         for dep in declared.dependencies:
-            versions = pulled.get(str(dep.name), [])
+            wanted = str(dep.platform) if dep.platform is not None else root_platform
+            versions = [
+                version
+                for (name, held_platform), held in pulled.items()
+                if name == str(dep.name)
+                and (
+                    held_platform == wanted
+                    if wanted is not None
+                    else held_platform.split("/", 1)[1] == manifest.runtime
+                )
+                for version in held
+            ]
             if not versions:
-                if not dep.optional and str(dep.name) not in result.missing:
-                    result.missing.append(str(dep.name))
+                label = f"{dep.name} ({dep.platform})" if dep.platform is not None else str(dep.name)
+                if not dep.optional and label not in result.missing:
+                    result.missing.append(label)
             elif not any(_satisfies(version, dep.version) for version in versions):
+                where = f" for {dep.platform}" if dep.platform is not None else ""
                 unique_versions = list(dict.fromkeys(versions))
                 raise SDKError(
-                    f"{declarer.design_ref} needs {dep.name} {dep.version}, "
+                    f"{declarer.design_ref} needs {dep.name} {dep.version}{where}, "
                     f"but deps/ holds {', '.join(unique_versions)}.",
                     code=ExitKind.INVALID,
                 )
