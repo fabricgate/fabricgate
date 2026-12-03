@@ -9,6 +9,8 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-03
+
 ### Changed
 
 - `fabricgate pull` now extracts each dependency to `deps/<namespace>/<design>/<version>/<board_id>/<runtime>/` (was `deps/<namespace>/<design>/<version>/`), validating `name`, `resolved_version`, and `platform` segments before writing. This prevents collisions when the same design version is resolved for multiple platforms. `fabricgate verify` (and the SDK's `verify()`) reads and verifies dependencies from the new `<board_id>/<runtime>/` layout, and checks each declared dependency only against the versions held for the platform it names (the root's platform when it names none, as pull resolves it): a version held for another platform no longer satisfies it, and a required dependency held only for another platform is listed in `missing` (as `<namespace>/<design> (<board_id>/<runtime>)` when the declaration names a platform). The root's platform is the one its manifest matched at the registry; with `--offline` it is unknown, so a declaration without a platform accepts any platform of the root's runtime. With `--verify-attestation`, resolved dependencies are keyed by `(name, platform)` instead of `name` alone, so the same design required for distinct platforms is accepted and verified independently while duplicate `(name, platform)` entries or undeclared platforms are still rejected. Scripts reading pulled dependency paths under `deps/` need updating. No API or schema change.
