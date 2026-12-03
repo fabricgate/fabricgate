@@ -186,7 +186,7 @@ Platform Manifest の `dependencies[]`（および partial の shell、§9）を
 
 サーバ側解決の保証（再実装の参考）:
 
-- 再帰 DFS ＋ 制約累積。解決の単位は design と platform の組で、同一デザインの同一 platform を複数経路で参照した場合は制約を合流（diamond）する。別の platform で参照した場合は platform ごとに別のエントリとして解決する（応答に同じ `name` が platform 違いで並ぶ）。制約強化で最良バージョンが変われば再解決する（`dependency_service.py`）。
+- 再帰 DFS ＋ 制約累積。解決の単位は design と platform の組で、同一デザインの同一 platform を複数経路で参照した場合は制約を合流（diamond）する。別の platform で参照した場合は platform ごとに別のエントリとして解決する（応答に同じ `name` が platform 違いで並ぶ）。制約強化で最良バージョンが変われば再解決し、元のバージョンだけが必要とした依存は返さない（`dependency_service.py`）。
 - **循環依存**は検出時に `CIRCULAR_DEPENDENCY` エラー。platform を問わず名前で判定する（あるデザインの下に同じデザインが別の platform で現れても循環）（`dependency_service.py`）。
 - 上限: 深さ **10**、総ノード **200**（超過はエラー）。
 
