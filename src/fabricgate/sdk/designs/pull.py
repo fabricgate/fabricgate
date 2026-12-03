@@ -9,7 +9,7 @@ from contextlib import nullcontext
 from pathlib import Path
 
 import yaml
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from fabricgate.client import auth, puller
 from fabricgate.client.puller import (
@@ -22,6 +22,7 @@ from fabricgate.client.registry_client import RegistryClient
 from fabricgate.client.resolver import ResolutionError, satisfies
 from fabricgate.client.validator import artifact_refs, is_single_filename, verify_artifact
 from fabricgate.models.cli import PullResult, VerificationItem, VerificationResult
+from fabricgate.models.common import PlatformId
 from fabricgate.models.platform_manifest import PlatformManifest, parse_platform_manifest
 from fabricgate.sdk._helpers import (
     ExitKind,
@@ -184,25 +185,44 @@ def verify(
         registry_client = nullcontext() if offline else RegistryClient(base_url=registry, token=token)
     with registry_client as client:
         result, manifest = _verify_dir(client, target_dir, ref=ref, platform=platform)
-        checked_deps = [_verify_dir(client, d, path_ref=_path_ref(d)) for d in _pulled_dirs(target_dir, "deps")]
+        dep_dirs = [(d, *_dep_path_coords(d)) for d in _pulled_dep_dirs(target_dir)]
+        checked_deps = [_verify_dir(client, d, path_ref=r, path_platform=p) for d, r, p in dep_dirs]
         result.dependencies = [checked for checked, _ in checked_deps]
         result.shells = [_verify_dir(client, d, path_ref=_path_ref(d))[0] for d in _pulled_dirs(target_dir, "shell")]
 
     # A checked directory's design_ref equals its path, so this sees exactly the version directories pull creates.
-    pulled: dict[str, list[str]] = {}
-    for checked in result.dependencies:
-        name, version = checked.design_ref.split(":", 1)
-        pulled.setdefault(name, []).append(version)
+    pulled: dict[tuple[str, str], list[str]] = {}
+    for _, dep_ref, dep_platform in dep_dirs:
+        name, version = dep_ref.split(":", 1)
+        pulled.setdefault((name, dep_platform), []).append(version)
+    # A declaration without a platform means the root's, as pull resolves it. Offline that platform is unknown
+    # (the manifest's board can differ from it, e.g. a promoted generic-* platform): any platform of the root's runtime.
+    root_platform = result.checked_platform
     # The root and every dependency declare dependencies; pull resolves them for the root only, not the shell.
     for declarer, declared in [(result, manifest), *checked_deps]:
         for dep in declared.dependencies:
-            versions = pulled.get(str(dep.name), [])
+            wanted = str(dep.platform) if dep.platform is not None else root_platform
+            versions = [
+                version
+                for (name, held_platform), held in pulled.items()
+                if name == str(dep.name)
+                and (
+                    held_platform == wanted
+                    if wanted is not None
+                    else held_platform.split("/", 1)[1] == manifest.runtime
+                )
+                for version in held
+            ]
             if not versions:
-                if not dep.optional and str(dep.name) not in result.missing:
-                    result.missing.append(str(dep.name))
+                label = f"{dep.name} ({dep.platform})" if dep.platform is not None else str(dep.name)
+                if not dep.optional and label not in result.missing:
+                    result.missing.append(label)
             elif not any(_satisfies(version, dep.version) for version in versions):
+                where = f" for {dep.platform}" if dep.platform is not None else ""
+                unique_versions = list(dict.fromkeys(versions))
                 raise SDKError(
-                    f"{declarer.design_ref} needs {dep.name} {dep.version}, but deps/ holds {', '.join(versions)}.",
+                    f"{declarer.design_ref} needs {dep.name} {dep.version}{where}, "
+                    f"but deps/ holds {', '.join(unique_versions)}.",
                     code=ExitKind.INVALID,
                 )
     pin = manifest.shell_dependency
@@ -235,14 +255,28 @@ def _satisfies(version: str, constraint: str) -> bool:
         raise SDKError(str(exc), code=ExitKind.INVALID) from exc
 
 
+_PLATFORM_ID_ADAPTER: TypeAdapter[str] = TypeAdapter(PlatformId)
+
+
 def _pulled_dirs(target_dir: Path, kind: str) -> list[Path]:
     """Return the ``<kind>/<namespace>/<design>/<version>/`` directories that pull creates."""
     return sorted(path for path in (target_dir / kind).glob("*/*/*") if path.is_dir())
 
 
+def _pulled_dep_dirs(target_dir: Path) -> list[Path]:
+    """Return the ``deps/<namespace>/<design>/<version>/<board_id>/<runtime>/`` directories that pull creates."""
+    return sorted(path for path in (target_dir / "deps").glob("*/*/*/*/*") if path.is_dir())
+
+
 def _path_ref(directory: Path) -> str:
     """Return ``<namespace>/<design>:<version>`` from a ``.../<namespace>/<design>/<version>`` path."""
     return f"{directory.parent.parent.name}/{directory.parent.name}:{directory.name}"
+
+
+def _dep_path_coords(directory: Path) -> tuple[str, str]:
+    """Return ``(<ns>/<design>:<version>, <board_id>/<runtime>)`` from a ``deps/`` leaf directory."""
+    version_dir = directory.parent.parent
+    return _path_ref(version_dir), f"{directory.parent.name}/{directory.name}"
 
 
 def _verify_dir(
@@ -252,11 +286,14 @@ def _verify_dir(
     ref: str | None = None,
     platform: str | None = None,
     path_ref: str | None = None,
+    path_platform: str | None = None,
 ) -> tuple[VerificationResult, PlatformManifest]:
     """Check one pulled directory: the manifest against the registry (unless *client* is None), then the artifacts.
 
     *path_ref* is the version a ``deps/`` or ``shell/`` directory's path names; the
     manifest must name the same one, and it is the version checked against.
+    *path_platform* is the ``<board_id>/<runtime>`` a ``deps/`` directory's path names;
+    the manifest must match its runtime, and online checks match that platform.
     """
     manifest_path = _find_manifest_path(target_dir)
     try:
@@ -275,6 +312,21 @@ def _verify_dir(
                 code=ExitKind.INVALID,
             )
         ref = path_ref
+    if path_platform is not None:
+        try:
+            _PLATFORM_ID_ADAPTER.validate_python(path_platform)
+        except ValidationError as exc:
+            raise SDKError(
+                f"Invalid platform directory {target_dir}: {path_platform!r}.",
+                code=ExitKind.INVALID,
+            ) from exc
+        _, path_runtime = path_platform.split("/", 1)
+        if manifest.runtime != path_runtime:
+            raise SDKError(
+                f"{manifest_path} is for runtime {manifest.runtime}, but its directory is for {path_platform}.",
+                code=ExitKind.INVALID,
+            )
+        platform = path_platform
 
     checked_ref: str | None = None
     checked_platform: str | None = None

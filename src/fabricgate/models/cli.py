@@ -118,7 +118,7 @@ class VerificationResult(FabricGateModel):
     yanked: bool = False
     yanked_reason: str | None = None
     dependencies: list[VerificationResult] = Field(default_factory=list)
-    """Each ``deps/<namespace>/<design>/<version>/`` directory, checked the same way."""
+    """Each ``deps/<namespace>/<design>/<version>/<board_id>/<runtime>/`` directory, checked the same way."""
     shells: list[VerificationResult] = Field(default_factory=list)
     """Each ``shell/<namespace>/<design>/<version>/`` directory, checked the same way."""
     missing: list[str] = Field(default_factory=list)

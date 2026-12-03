@@ -1754,7 +1754,7 @@ def test_pull_resolves_dependencies(
 
     assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
     assert result.dependency_yanked_warnings == []
-    dep_dir = tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0"
+    dep_dir = tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "xc7z020" / "pynq"
     assert dep_dir.exists()
     assert (dep_dir / "manifest.yaml").exists()
     assert (dep_dir / "dep.bit").exists()
@@ -1792,7 +1792,7 @@ def test_pull_yanked_dependency_warning(
     )
 
     assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
-    assert (tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "dep.bit").exists()
+    assert (tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "xc7z020" / "pynq" / "dep.bit").exists()
     assert result.dependency_yanked_warnings == [expected]
 
 
@@ -5010,9 +5010,109 @@ def test_resolve_and_download_deps_names_joined_by_hyphen_do_not_collide(tmp_pat
 
     assert refs == ["a-b/c:1.0.0", "a/b-c:1.0.0"]
     for ns, design in (("a-b", "c"), ("a", "b-c")):
-        dep_dir = tmp_path / "deps" / ns / design / "1.0.0"
+        dep_dir = tmp_path / "deps" / ns / design / "1.0.0" / "xc7z020" / "pynq"
         assert f"design_ref: {ns}/{design}:1.0.0" in (dep_dir / "manifest.yaml").read_text()
         assert (dep_dir / "dep.bit").read_bytes() == f"{ns}/{design}".encode()
+
+
+def test_resolve_and_download_deps_same_version_for_multiple_platforms_do_not_collide(tmp_path: Path) -> None:
+    """Same design@version resolved for two distinct platforms lands under distinct <board_id>/<runtime>/ dirs."""
+    from fabricgate.models.api.responses import DependenciesResponse
+    from fabricgate.models.platform_manifest import ResolvedDependency
+
+    class _Client:
+        def get_dependencies(self, *_a, **_kw):
+            return DependenciesResponse(
+                root="root/top:1.0.0",
+                platform="board-a/pynq",
+                dependencies=[
+                    ResolvedDependency(
+                        name="dep-ns/dep-design",
+                        resolved_version="1.0.0",
+                        platform="board-a/pynq",
+                        optional=False,
+                        depth=1,
+                        required_by="root/top",
+                    ),
+                    ResolvedDependency(
+                        name="dep-ns/dep-design",
+                        resolved_version="1.0.0",
+                        platform="board-b/pynq",
+                        optional=False,
+                        depth=1,
+                        required_by="root/top",
+                    ),
+                ],
+            )
+
+        def get_platform_manifest_bytes(self, ns, design, version, board, runtime):
+            payload = f"{board}/{runtime}".encode()
+            digest = hashlib.sha256(payload).hexdigest()
+            return "\n".join(
+                [
+                    "schema: fabricgate-platform/v1",
+                    f"runtime: {runtime}",
+                    f"board: {board}",
+                    f"design_ref: {ns}/{design}:{version}",
+                    "artifacts:",
+                    "  bitstream:",
+                    "    file: dep.bit",
+                    f"    sha256: {digest}",
+                    "  hwh:",
+                    "    file: dep.hwh",
+                    f"    sha256: {digest}",
+                ]
+            ).encode("utf-8")
+
+        def download_artifact(self, _ns, _design, _version, board, runtime, _filename):
+            return f"{board}/{runtime}".encode()
+
+    refs, _ = _resolve_and_download_deps(_Client(), "root", "top", "1.0.0", "board-a", "pynq", tmp_path, True)
+
+    assert refs == ["dep-ns/dep-design:1.0.0", "dep-ns/dep-design:1.0.0"]
+    for board in ("board-a", "board-b"):
+        dep_dir = tmp_path / "deps" / "dep-ns" / "dep-design" / "1.0.0" / board / "pynq"
+        assert f"board: {board}" in (dep_dir / "manifest.yaml").read_text()
+        assert (dep_dir / "dep.bit").read_bytes() == f"{board}/pynq".encode()
+
+
+@pytest.mark.parametrize(
+    "bad_platform",
+    [
+        "../evil/pynq",
+        "board-a/../evil",
+        "board-a/pynq/extra",
+        "BOARD-A/pynq",
+        "board-a/pynq..",
+        "board-a",
+        "/pynq",
+        "board-a/",
+    ],
+)
+def test_fetch_dependencies_rejects_invalid_platform_segments(tmp_path: Path, bad_platform: str) -> None:
+    """Invalid board_id/runtime segments from a registry response are rejected before creating any directory."""
+    from types import SimpleNamespace
+
+    from fabricgate.models.platform_manifest import ResolvedDependency
+
+    bad_dep = ResolvedDependency.model_construct(
+        name="dep-ns/dep-design",
+        resolved_version="1.0.0",
+        platform=bad_platform,
+        optional=False,
+        depth=1,
+        required_by="root/top",
+        yanked=False,
+        yanked_reason=None,
+    )
+
+    class _Client:
+        def get_dependencies(self, *_a, **_kw):
+            return SimpleNamespace(dependencies=[bad_dep])
+
+    with pytest.raises(IntegrityError, match="Invalid dependency coordinates"):
+        _puller_mod._fetch_dependencies(_Client(), "root", "top", "1.0.0", "xc7z020", "pynq", tmp_path)
+    assert not (tmp_path / "deps").exists()
 
 
 def test_maybe_download_shell_invalid_artifact_path(tmp_path: Path) -> None:
@@ -5666,7 +5766,7 @@ def test_pull_failure_keeps_the_previous_pull(tmp_path: Path) -> None:
     out = tmp_path / "out"
     _pull(_FakeRegistryClientWithDeps(), out)
     before = {p: p.read_bytes() for p in out.rglob("*") if p.is_file()}
-    assert out / "manifest.yaml" in before and out / "deps/dep-ns/dep-design/0.1.0/dep.bit" in before
+    assert out / "manifest.yaml" in before and out / "deps/dep-ns/dep-design/0.1.0/xc7z020/pynq/dep.bit" in before
 
     class _Changed(_BadDepArtifactClient):
         def __init__(self) -> None:
@@ -6163,6 +6263,46 @@ def test_pull_attested_dependency_platform_follows_the_registry_rule(
     )
     assert result.dependencies == ["sub-ns/sub:1.4.0", "dep-ns/dep-design:0.1.0"]
     assert (tmp_path / "shell" / "shell-ns" / "shell-design" / "2.0.0" / "shell-design.bit").exists()
+
+
+def test_pull_attested_accepts_same_design_for_distinct_platforms(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Attestation verification keys resolved dependencies by (name, platform), allowing distinct platforms."""
+    root_yaml = _DeclaredClient.root_yaml.replace(
+        "version: ^0.1.0",
+        "version: ^0.1.0\n  - name: dep-ns/dep-design\n    version: ^0.1.0\n    platform: zcu104/pynq",
+    )
+    result = _pull_declared(
+        monkeypatch,
+        tmp_path,
+        root_yaml=root_yaml,
+        deps=(
+            ("dep-ns/dep-design", "0.1.0", "xc7z020/pynq"),
+            ("dep-ns/dep-design", "0.1.0", "zcu104/pynq"),
+        ),
+    )
+    assert result.dependencies == ["dep-ns/dep-design:0.1.0", "dep-ns/dep-design:0.1.0"]
+    assert (tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "xc7z020" / "pynq" / "dep-design.bit").exists()
+    assert (tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "zcu104" / "pynq" / "dep-design.bit").exists()
+
+
+def test_pull_attested_rejects_undeclared_extra_platform_for_same_design(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Returning a second platform for a declared design when only one platform is declared is rejected."""
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        _pull_declared(
+            monkeypatch,
+            tmp_path,
+            deps=(
+                ("dep-ns/dep-design", "0.1.0", "xc7z020/pynq"),
+                ("dep-ns/dep-design", "0.1.0", "zcu104/pynq"),
+            ),
+        )
+    assert exc_info.value.code == ExitKind.INVALID
+    assert "no signed manifest declares: dep-ns/dep-design:0.1.0 (zcu104/pynq)" in str(exc_info.value)
+    assert not any(p.suffix in (".bit", ".hwh") for p in tmp_path.rglob("*"))
 
 
 @pytest.mark.parametrize(
@@ -6885,7 +7025,9 @@ def _write_tree(root: Path, *, shell_bitstream: bytes = _SHELL_BITSTREAM, pulled
         )
     }
     if pulled:
-        digests["test-ns/lib:1.2.0"] = _write_pulled_dir(root / "deps/test-ns/lib/1.2.0", "test-ns/lib:1.2.0")
+        digests["test-ns/lib:1.2.0"] = _write_pulled_dir(
+            root / "deps/test-ns/lib/1.2.0/xc7z020/pynq", "test-ns/lib:1.2.0"
+        )
         digests["test-ns/shell:2.0.0"] = _write_pulled_dir(
             root / "shell/test-ns/shell/2.0.0", "test-ns/shell:2.0.0", bitstream=shell_bitstream
         )
@@ -6906,12 +7048,34 @@ def test_verify_checks_dependencies_and_shell(monkeypatch: pytest.MonkeyPatch, t
     assert result.missing == []  # the optional dependency was not pulled, and is not required
 
 
+def test_verify_checks_same_dependency_for_multiple_platforms(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    digests = _write_tree(tmp_path)
+    other_digest = _write_pulled_dir(
+        tmp_path / "deps/test-ns/lib/1.2.0/zcu104/pynq",
+        "test-ns/lib:1.2.0",
+        bitstream=b"zcu104-bitstream",
+    )
+    registry_digests = {ref: {"xc7z020/pynq": d} for ref, d in digests.items()}
+    registry_digests["test-ns/lib:1.2.0"]["zcu104/pynq"] = other_digest
+    client, _ = _verify_client(registry_digests)
+    _patch_all_rc(monkeypatch, client)
+
+    result = sdk_api.verify(tmp_path)
+
+    assert [(d.checked_ref, d.checked_platform) for d in result.dependencies] == [
+        ("test-ns/lib:1.2.0", "xc7z020/pynq"),
+        ("test-ns/lib:1.2.0", "zcu104/pynq"),
+    ]
+    assert all(item.verified for d in result.dependencies for item in d.artifacts)
+    assert result.missing == []
+
+
 def test_verify_fails_for_a_rewritten_dependency(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     digests = _write_tree(tmp_path)
     digests["test-ns/lib:1.2.0"] = _OTHER_DIGEST
     _patch_all_rc(monkeypatch, _verify_client({ref: {"xc7z020/pynq": d} for ref, d in digests.items()})[0])
 
-    with pytest.raises(sdk_api.SDKError, match=r"deps/test-ns/lib/1\.2\.0") as exc_info:
+    with pytest.raises(sdk_api.SDKError, match=r"deps/test-ns/lib/1\.2\.0/xc7z020/pynq") as exc_info:
         sdk_api.verify(tmp_path)
     assert exc_info.value.code == ExitKind.INVALID
 
@@ -6922,6 +7086,18 @@ def test_verify_dependency_must_name_the_version_of_its_path(tmp_path: Path) -> 
     (tmp_path / "deps/test-ns/lib/1.2.0").rename(tmp_path / "deps/test-ns/lib/1.3.0")
 
     with pytest.raises(sdk_api.SDKError, match=r"names test-ns/lib:1\.2\.0, but its directory is for") as exc_info:
+        sdk_api.verify(tmp_path, offline=True)
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_verify_dependency_must_match_runtime_of_its_path(tmp_path: Path) -> None:
+    """A manifest moved under another runtime directory fails, also offline."""
+    _write_tree(tmp_path)
+    (tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/pynq").rename(tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/linux-fpgamgr")
+
+    with pytest.raises(
+        sdk_api.SDKError, match=r"is for runtime pynq, but its directory is for xc7z020/linux-fpgamgr"
+    ) as exc_info:
         sdk_api.verify(tmp_path, offline=True)
     assert exc_info.value.code == ExitKind.INVALID
 
@@ -6947,7 +7123,7 @@ def test_verify_lists_required_dependencies_and_shell_not_pulled(tmp_path: Path)
 
 def test_verify_offline_checks_dependency_artifacts(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     _write_tree(tmp_path)
-    (tmp_path / "deps/test-ns/lib/1.2.0/design.bit").write_bytes(b"rewritten")
+    (tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/pynq/design.bit").write_bytes(b"rewritten")
     client, asked = _verify_client({})
     _patch_all_rc(monkeypatch, client)
 
@@ -7022,7 +7198,7 @@ def test_verify_fails_for_a_dependency_version_outside_the_constraint(tmp_path: 
 
     _write_tree(tmp_path)
     shutil.rmtree(tmp_path / "deps/test-ns/lib/1.2.0")
-    _write_pulled_dir(tmp_path / "deps/test-ns/lib/0.9.0", "test-ns/lib:0.9.0")
+    _write_pulled_dir(tmp_path / "deps/test-ns/lib/0.9.0/xc7z020/pynq", "test-ns/lib:0.9.0")
 
     with pytest.raises(sdk_api.SDKError, match=r"test-ns/blink:1\.0\.0 needs test-ns/lib \^1\.0\.0") as exc_info:
         sdk_api.verify(tmp_path, offline=True)
@@ -7032,7 +7208,7 @@ def test_verify_fails_for_a_dependency_version_outside_the_constraint(tmp_path: 
 def test_verify_lists_a_missing_dependency_of_a_dependency(tmp_path: Path) -> None:
     _write_tree(tmp_path)
     _write_pulled_dir(
-        tmp_path / "deps/test-ns/lib/1.2.0",
+        tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/pynq",
         "test-ns/lib:1.2.0",
         extra=(
             "dependencies:",
@@ -7049,10 +7225,71 @@ def test_verify_lists_a_missing_dependency_of_a_dependency(tmp_path: Path) -> No
     assert result.missing == ["test-ns/sub"]
 
 
+def _write_lib_platforms(root: Path, held: dict[str, str]) -> dict[str, dict[str, str]]:
+    """Replace the tree's lib with *held* ({platform: version}); return the registry digests, root at xc7z020/pynq."""
+    import shutil
+
+    digests = _write_tree(root)
+    shutil.rmtree(root / "deps/test-ns/lib")
+    registry = {ref: {"xc7z020/pynq": d} for ref, d in digests.items() if not ref.startswith("test-ns/lib:")}
+    for platform, version in held.items():
+        ref = f"test-ns/lib:{version}"
+        registry.setdefault(ref, {})[platform] = _write_pulled_dir(root / f"deps/test-ns/lib/{version}/{platform}", ref)
+    return registry
+
+
+def test_verify_another_platform_does_not_satisfy_the_root_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A declaration without a platform means the root's: lib on zcu104 does not stand in for xc7z020."""
+    registry = _write_lib_platforms(tmp_path, {"xc7z020/pynq": "0.9.0", "zcu104/pynq": "1.2.0"})
+    _patch_all_rc(monkeypatch, _verify_client(registry)[0])
+
+    with pytest.raises(sdk_api.SDKError, match=r"needs test-ns/lib \^1\.0\.0, but deps/ holds 0\.9\.0\.$") as exc_info:
+        sdk_api.verify(tmp_path)
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_verify_lists_a_dependency_pulled_only_for_another_platform(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    registry = _write_lib_platforms(tmp_path, {"zcu104/pynq": "1.2.0"})
+    _patch_all_rc(monkeypatch, _verify_client(registry)[0])
+
+    result = sdk_api.verify(tmp_path)
+
+    assert [d.checked_platform for d in result.dependencies] == ["zcu104/pynq"]
+    assert result.missing == ["test-ns/lib"]
+
+
+def test_verify_offline_matches_a_declared_platform(tmp_path: Path) -> None:
+    _write_pulled_dir(
+        tmp_path,
+        extra=("dependencies:", "  - name: test-ns/lib", "    version: ^1.0.0", "    platform: zcu104/pynq"),
+    )
+    _write_pulled_dir(tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/pynq", "test-ns/lib:1.2.0")
+
+    assert sdk_api.verify(tmp_path, offline=True).missing == ["test-ns/lib (zcu104/pynq)"]
+
+    _write_pulled_dir(tmp_path / "deps/test-ns/lib/0.9.0/zcu104/pynq", "test-ns/lib:0.9.0")
+    with pytest.raises(sdk_api.SDKError, match=r"\^1\.0\.0 for zcu104/pynq, but deps/ holds 0\.9\.0\.$"):
+        sdk_api.verify(tmp_path, offline=True)
+
+
+def test_verify_offline_takes_any_platform_of_the_root_runtime(tmp_path: Path) -> None:
+    """Offline the root's platform is unknown: the manifest's board (pynq-z2) need not be it (promoted generic-*)."""
+    _write_lib_platforms(tmp_path, {"generic-zynq7/pynq": "1.2.0"})
+
+    result = sdk_api.verify(tmp_path, offline=True)
+
+    assert [d.design_ref for d in result.dependencies] == ["test-ns/lib:1.2.0"]
+    assert result.missing == []
+
+
 @pytest.mark.parametrize("constraint", ["1.0.0 <2.0.0", "^1.0.0 .0"])  # the second one has only digits and dots
 def test_verify_rejects_an_unsupported_constraint(tmp_path: Path, constraint: str) -> None:
     _write_pulled_dir(tmp_path, extra=("dependencies:", "  - name: test-ns/lib", f"    version: '{constraint}'"))
-    _write_pulled_dir(tmp_path / "deps/test-ns/lib/1.2.0", "test-ns/lib:1.2.0")
+    _write_pulled_dir(tmp_path / "deps/test-ns/lib/1.2.0/xc7z020/pynq", "test-ns/lib:1.2.0")
 
     with pytest.raises(sdk_api.SDKError, match="Unsupported dependency constraint") as exc_info:
         sdk_api.verify(tmp_path, offline=True)
@@ -7103,7 +7340,7 @@ def test_pull_reads_a_device_family_not_in_board_id_form(monkeypatch: pytest.Mon
     assert result.dependencies == ["dep-ns/dep-design:0.1.0"]
     served = _BadFamilyManifestClient()
     assert (tmp_path / "manifest.yaml").read_bytes() == served.manifest_bytes
-    dep_manifest = tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "manifest.yaml"
+    dep_manifest = tmp_path / "deps" / "dep-ns" / "dep-design" / "0.1.0" / "xc7z020" / "pynq" / "manifest.yaml"
     assert dep_manifest.read_bytes() == served.dep_manifest_bytes
 
 

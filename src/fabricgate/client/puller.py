@@ -30,7 +30,7 @@ from fabricgate.client.resolver import resolve_platform_detailed, satisfies
 from fabricgate.client.validator import artifact_refs, is_single_filename, manifest_filename_problem
 from fabricgate.models.api.errors import ErrorCode
 from fabricgate.models.api.responses import ShellInfo
-from fabricgate.models.common import DesignName, SemVer
+from fabricgate.models.common import DesignName, PlatformId, SemVer
 from fabricgate.models.design_index import DesignIndex, PlatformEntry
 from fabricgate.models.platform_manifest import (
     Dependency,
@@ -320,7 +320,7 @@ def _fetch_dependencies(
     signer: AttestationSigner | None = None,
     check_ref: bool = True,
 ) -> list[tuple[ResolvedDependency, _FetchedManifest]]:
-    """Resolve the dependencies and fetch each one's manifest into ``deps/<ns>/<design>/<version>/``.
+    """Resolve dependencies and fetch each manifest into ``deps/<ns>/<design>/<version>/<board_id>/<runtime>/``.
 
     Their artifacts are downloaded later, once every manifest has been checked.
     """
@@ -342,12 +342,21 @@ def _fetch_dependencies(
     fetched: list[tuple[ResolvedDependency, _FetchedManifest]] = []
     # Dependencies come in topological order from server
     for dep in deps_resp.dependencies:
-        dep_ns, dep_design = str(dep.name).split("/", 1)
-        dep_version = str(dep.resolved_version)
-        dep_device, dep_runtime = str(dep.platform).split("/", 1)
+        try:
+            dep_name = _DESIGN_NAME_ADAPTER.validate_python(str(dep.name))
+            dep_version = _SEMVER_ADAPTER.validate_python(str(dep.resolved_version))
+            dep_platform = _PLATFORM_ID_ADAPTER.validate_python(str(dep.platform))
+        except ValidationError as exc:
+            raise IntegrityError(
+                f"Invalid dependency coordinates from registry: "
+                f"name={dep.name!r}, version={dep.resolved_version!r}, platform={dep.platform!r}"
+            ) from exc
+        dep_ns, dep_design = dep_name.split("/", 1)
+        dep_device, dep_runtime = dep_platform.split("/", 1)
 
-        # One path segment per part: joining them with "-" made a-b/c and a/b-c collide.
-        dep_dir = target_dir / "deps" / dep_ns / dep_design / dep_version
+        # One path segment per part: joining them with "-" made a-b/c and a/b-c collide,
+        # and keying by board_id/runtime keeps multi-platform resolutions of the same version separate.
+        dep_dir = target_dir / "deps" / dep_ns / dep_design / dep_version / dep_device / dep_runtime
         dep_dir.mkdir(parents=True, exist_ok=True)
 
         manifest = _fetch_manifest(
@@ -482,11 +491,12 @@ def _check_dependencies(
     constraint its version satisfies and the platform it was served for, and then its own
     declarations count too. A declaration without ``platform`` means the root's platform, as
     the registry resolves it (not the declaring manifest's). The registry resolves one version
-    per design, so a name that comes twice is rejected, and every declaration of a name must
-    accept the one version and platform returned (a diamond cannot hide a platform mismatch).
+    per ``(name, platform)``, so the same design may appear for distinct platforms while a
+    duplicate ``(name, platform)`` is rejected, and every declaration must be satisfied for
+    the platform it names.
     """
-    names = [str(dep.name) for dep, _ in deps]
-    if duplicates := sorted({name for name in names if names.count(name) > 1}):
+    keys = [(str(dep.name), str(dep.platform)) for dep, _ in deps]
+    if duplicates := sorted({f"{name} ({platform})" for name, platform in keys if keys.count((name, platform)) > 1}):
         raise AttestationError(f"The registry returned more than one version of {', '.join(duplicates)}.")
 
     def wanted_platform(d: Dependency) -> str:
@@ -501,7 +511,7 @@ def _check_dependencies(
 
     declared = list(root.dependencies)
     pending = list(deps)
-    accepted: dict[str, tuple[str, str]] = {}
+    accepted: dict[tuple[str, str], str] = {}
     progress = True
     while pending and progress:
         progress = False
@@ -509,29 +519,32 @@ def _check_dependencies(
             dep = item[0]
             if any(declares(d, dep) for d in declared):
                 pending.remove(item)
-                accepted[str(dep.name)] = (str(dep.resolved_version), str(dep.platform))
+                accepted[(str(dep.name), str(dep.platform))] = str(dep.resolved_version)
                 declared.extend(item[1].manifest.dependencies)
                 progress = True
     if pending:
         refs = ", ".join(f"{fetched.ref} ({dep.platform})" for dep, fetched in pending)
         raise AttestationError(f"The registry returned dependencies that no signed manifest declares: {refs}")
     for d in declared:
-        resolved = accepted.get(str(d.name))
-        if resolved is None:
+        target_platform = wanted_platform(d)
+        version = accepted.get((str(d.name), target_platform))
+        if version is None:
             if not d.optional:
+                other_platforms = sorted(platform for name, platform in accepted if name == str(d.name))
+                if other_platforms:
+                    raise AttestationError(
+                        f"A signed manifest needs {d.name} {d.version} for {target_platform}, "
+                        f"but the registry returned it for {', '.join(other_platforms)}."
+                    )
+                where = f" for {target_platform}" if d.platform is not None else ""
                 raise AttestationError(
-                    f"A signed manifest needs {d.name} {d.version}, but the registry did not return it."
+                    f"A signed manifest needs {d.name} {d.version}{where}, but the registry did not return it."
                 )
             continue
-        version, platform = resolved
         if not _satisfies(version, d.version):
+            where = f" for {target_platform}" if d.platform is not None else ""
             raise AttestationError(
-                f"A signed manifest needs {d.name} {d.version}, but the registry returned {version}."
-            )
-        if platform != wanted_platform(d):
-            raise AttestationError(
-                f"A signed manifest needs {d.name} {d.version} for {wanted_platform(d)}, "
-                f"but the registry returned it for {platform}."
+                f"A signed manifest needs {d.name} {d.version}{where}, but the registry returned {version}."
             )
 
 
@@ -544,6 +557,7 @@ def _satisfies(version: str, constraint: str) -> bool:
 
 _DESIGN_NAME_ADAPTER: TypeAdapter[str] = TypeAdapter(DesignName)
 _SEMVER_ADAPTER: TypeAdapter[str] = TypeAdapter(SemVer)
+_PLATFORM_ID_ADAPTER: TypeAdapter[str] = TypeAdapter(PlatformId)
 
 
 def _commit(staging: Path, target: Path) -> None:
