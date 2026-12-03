@@ -599,7 +599,6 @@ paths:
           - type: array
             items:
               type: string
-            maxItems: 50
           - type: 'null'
           title: Tool
       - name: edition
