@@ -699,3 +699,41 @@ class MirrorSyncLogResponse(ApiResponseModel):
     total: int
     page: int
     per_page: int
+
+
+class AdminExternalHostEntry(ApiResponseModel):
+    """Aggregate count of external artifacts for one host and runtime."""
+
+    host: str
+    runtime: str
+    artifact_count: int
+    active_count: int
+    yanked_count: int
+    extensions: dict[str, int]
+
+
+class AdminExternalHostsResponse(ApiResponseModel):
+    """``GET /api/v1/admin/artifacts/external-hosts`` response."""
+
+    total_external_artifacts: int
+    entries: list[AdminExternalHostEntry]
+
+
+class AdminRuntimeSummaryEntry(ApiResponseModel):
+    """Aggregate platform and artifact counts for one runtime."""
+
+    runtime: str
+    platform_count: int
+    active_count: int
+    yanked_count: int
+    suspended_namespace_count: int
+    external_artifact_count: int
+    registry_artifact_count: int
+    artifact_extensions: dict[str, int]
+
+
+class AdminPlatformSummaryResponse(ApiResponseModel):
+    """``GET /api/v1/admin/platforms/summary`` response."""
+
+    total_platforms: int
+    runtimes: list[AdminRuntimeSummaryEntry]
