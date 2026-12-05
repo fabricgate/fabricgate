@@ -7643,3 +7643,151 @@ def test_push_board_override_refuses_a_nanopynq_platform(monkeypatch: pytest.Mon
     with pytest.raises(sdk_api.SDKError, match=r"Cannot promote custom-gw1nr-9/nanopynq: its \.npq names") as exc_info:
         sdk_api.push(tmp_path, token="unused", board_override="generic-gw1nr-9", registry="http://127.0.0.1:9/api/v1")
     assert exc_info.value.code == ExitKind.INVALID
+
+
+_SIM_WASM = b"\x00asm\x01\x00\x00\x00"
+
+
+def _write_nanopynq_push_project(root: Path, *, simulation: bool) -> None:
+    """A tangnano9k/nanopynq project: base.fs and base.npq, and base.wasm as its simulation when asked."""
+    platform_dir = root / "tangnano9k" / "nanopynq"
+    platform_dir.mkdir(parents=True)
+    fs_sha = hashlib.sha256(_NPQ_FS).hexdigest()
+    (platform_dir / "base.fs").write_bytes(_NPQ_FS)
+    npq = json.dumps(
+        {"format": "nanopynq-design/1", "board": "tangnano9k", "bitstream": {"file": "base.fs", "sha256": fs_sha}}
+    ).encode()
+    (platform_dir / "base.npq").write_bytes(npq)
+    manifest = (
+        "runtime: nanopynq\nboard: tangnano9k\ndesign_ref: test-ns/blink:1.0.0\n"
+        f"artifacts:\n  bitstream: {{file: base.fs, sha256: {fs_sha}}}\n"
+        f"  metadata: {{file: base.npq, sha256: {hashlib.sha256(npq).hexdigest()}}}\n"
+    )
+    if simulation:
+        (platform_dir / "base.wasm").write_bytes(_SIM_WASM)
+        manifest += f"simulation: {{file: base.wasm, sha256: {hashlib.sha256(_SIM_WASM).hexdigest()}}}\n"
+    (platform_dir / "manifest.yaml").write_text(manifest)
+    (root / "fabricgate-index.yaml").write_text(
+        "schema: fabricgate-index/v1\nname: test-ns/blink\nversion: 1.0.0\n"
+        f"platforms:\n  - platform: tangnano9k/nanopynq\n    digest: sha256:{'a' * 64}\n"
+    )
+
+
+def _nanopynq_push_client(calls: list[tuple[str, list[str]]], stored: list[str] | None = None) -> type:
+    """A push fake whose version detail lists *stored* (by default, every uploaded file); reads go to *calls*."""
+
+    class _Client(_FakePushRegistryClient):
+        def get_version(self, namespace: str, design: str, version: str) -> VersionDetailResponse:
+            names = stored if stored is not None else sorted({name for name, _sha, _size in self.uploaded})
+            calls.append((f"{namespace}/{design}:{version}", names))
+            return VersionDetailResponse.model_validate(
+                {
+                    "name": f"{namespace}/{design}",
+                    "version": version,
+                    "platforms": [
+                        {
+                            "platform": "tangnano9k/nanopynq",
+                            "digest": f"sha256:{'a' * 64}",
+                            "artifacts": [{"filename": name, "sha256": "b" * 64, "size": 1} for name in names],
+                        }
+                    ],
+                    "published_at": datetime(2026, 1, 1, tzinfo=UTC),
+                }
+            )
+
+    return _Client
+
+
+def test_push_uploads_the_simulation_and_checks_that_the_registry_stored_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_nanopynq_push_project(tmp_path, simulation=True)
+    calls: list[tuple[str, list[str]]] = []
+    _patch_all_rc(monkeypatch, _nanopynq_push_client(calls))
+
+    sdk_api.push(tmp_path, token="tok-test")
+
+    assert calls == [("test-ns/blink:1.0.0", ["base.fs", "base.npq", "base.wasm"])]
+
+
+def test_push_fails_when_the_registry_did_not_store_the_simulation(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A registry that predates the field drops the file silently, and the version is published without it."""
+    _write_nanopynq_push_project(tmp_path, simulation=True)
+    _patch_all_rc(monkeypatch, _nanopynq_push_client([], stored=["base.fs", "base.npq"]))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.push(tmp_path, token="tok-test")
+    message = str(exc_info.value)
+    assert message.startswith("Published test-ns/blink:1.0.0, but the registry did not store base.wasm for")
+    assert "fabricgate yank test-ns/blink:1.0.0" in message
+    assert exc_info.value.code == ExitKind.INFRA
+
+
+def test_push_says_the_version_is_published_when_the_check_cannot_read_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fabricgate.client.registry_client import NetworkError
+
+    class _Client(_nanopynq_push_client([])):
+        def get_version(self, namespace: str, design: str, version: str) -> VersionDetailResponse:
+            raise NetworkError("Network error: ConnectError (registry.example.com): connection refused")
+
+    _write_nanopynq_push_project(tmp_path, simulation=True)
+    _patch_all_rc(monkeypatch, _Client)
+
+    with pytest.raises(sdk_api.SDKError, match=r"^Published test-ns/blink:1\.0\.0, but could not check") as exc_info:
+        sdk_api.push(tmp_path, token="tok-test")
+    assert "connection refused" in str(exc_info.value)
+    assert exc_info.value.code == ExitKind.INFRA
+
+
+@pytest.mark.parametrize("null_simulation", [False, True])
+def test_push_without_a_simulation_does_not_read_the_version(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, null_simulation: bool
+) -> None:
+    _write_nanopynq_push_project(tmp_path, simulation=False)
+    if null_simulation:
+        manifest_path = tmp_path / "tangnano9k" / "nanopynq" / "manifest.yaml"
+        manifest_path.write_text(manifest_path.read_text() + "simulation: null\n")
+    calls: list[tuple[str, list[str]]] = []
+    _patch_all_rc(monkeypatch, _nanopynq_push_client(calls))
+
+    sdk_api.push(tmp_path, token="tok-test")
+
+    assert calls == []
+
+
+def test_top_level_files_reads_only_the_manifest_parts() -> None:
+    """A file named ``manifest`` gets parts whose names also end in ``:manifest``."""
+    from fabricgate.sdk.designs.push import _top_level_files
+
+    manifest = b"runtime: nanopynq\nsimulation: {file: base.wasm, sha256: " + b"c" * 64 + b"}\n"
+    parts = {
+        "index": b"simulation: {file: x.wasm}\n",
+        "platform:tangnano9k/nanopynq:manifest": manifest,
+        "platform:tangnano9k/nanopynq:artifact-url:manifest": b"https://example.com/simulation/manifest",
+        "platform:tangnano9k/nanopynq:attestation:manifest": b"simulation",
+    }
+    assert _top_level_files(parts) == {"tangnano9k/nanopynq": ["base.wasm"]}
+
+
+def test_pull_fetches_the_simulation_and_verify_checks_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    class _Client(_FakeNanopynqRegistryClient):
+        def __init__(self, *_args, **_kwargs) -> None:
+            super().__init__()
+            sim = f"simulation:\n  file: base.wasm\n  sha256: {hashlib.sha256(_SIM_WASM).hexdigest()}\n"
+            self.manifest_bytes += b"\n" + sim.encode()
+
+        def download_artifact(self, *_args) -> bytes:
+            return _SIM_WASM if _args[-1] == "base.wasm" else super().download_artifact(*_args)
+
+    _patch_all_rc(monkeypatch, _Client)
+
+    sdk_api.pull("test-ns/blink:1.0.0", platform="tangnano9k/nanopynq", output=tmp_path, cache_dir=tmp_path / "c")
+
+    assert (tmp_path / "base.wasm").read_bytes() == _SIM_WASM
+    result = sdk_api.verify(tmp_path, offline=True)
+    assert sorted(item.file for item in result.artifacts) == ["base.fs", "base.npq", "base.wasm"]
+    assert all(item.verified for item in result.artifacts)

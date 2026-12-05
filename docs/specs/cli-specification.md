@@ -318,6 +318,12 @@ Published: myns/my-design:1.0.0 (1 platform)
 
 **nanopynq の `.npq`:** `nanopynq` のプラットフォームでは、`artifacts.metadata` の `.npq` が manifest とビットストリームに対応しているかを、送る前に確かめる（platform-manifest-schema.md §5.2: 1 MiB 以下の UTF-8 の JSON オブジェクトで、`format` が `nanopynq-design/` で始まり、`board` と `bitstream.file` / `bitstream.sha256` が manifest と一致する。先頭の BOM は許す。sha256 はプレースホルダーを置き換えた後の値と比べる）。それ以外の項目は見ない。合わなければ何も送らずに exit 3。`.npq` は `--artifact-url` で公開できない（exit 3）。
 
+**上位のファイルの参照（`simulation`）:** manifest の上位の `simulation`（platform-manifest-schema.md §5.2、§8.1）のファイルは、`artifacts` のファイルと同じに扱う（名前の検査、sha256 の照合、プレースホルダーの置き換え、アップロード）。上位の参照を知らない registry は、そのファイルを黙って捨てて版を公開する。そのため push は、上位の参照を持つ manifest を送ったときだけ、公開の後に版の詳細（`GET .../versions/{version}`）を 1 回読み、そのファイルがプラットフォームの `artifacts` に載っているかを確かめる。
+
+- 載っていなければ exit 4: `Published <ref>, but the registry did not store <file> for <platform>: it does not support top-level file references such as simulation. ...`。版はそのファイル無しで公開済みなので、`fabricgate yank` で取り下げる。
+- 版の詳細を読めなければ、`Published <ref>, but could not check that the registry stored its top-level file references: <理由>` で、読めなかった理由の終了コード（ネットワークなら exit 4）にする。版は公開済み。
+- 上位の参照を持たない push は、版の詳細を読まない。
+
 **プレースホルダー SHA-256:**
 
 `fabricgate build` が生成するマニフェストのアーティファクト sha256 は `aaaa...aaaa` (64字) のプレースホルダーになっている。`fabricgate push` は、プレースホルダー（1 文字の 64 回繰り返し）の sha256 をアップロードするローカルファイルの SHA-256 に置き換えたマニフェストを送る。Design Index の digest は置き換え後のマニフェストから計算する。ローカルのマニフェストは変更しない。手で書いた sha256 はこれまでどおりローカルファイルと照合し、一致しなければエラーにする。
