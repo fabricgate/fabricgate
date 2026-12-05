@@ -6,7 +6,7 @@ import hashlib
 from pathlib import Path
 from typing import Any
 
-from fabricgate.models.platform_manifest import ArtifactRef, KernelModule, PlatformManifest
+from fabricgate.models.platform_manifest import ArtifactRef, KernelModule, PlatformManifest, top_level_file_refs
 
 
 def sha256_hex(path: Path) -> str:
@@ -88,17 +88,20 @@ def contained_file_problem(path: Path, base: Path) -> str | None:
 
 
 def artifact_refs(manifest: PlatformManifest) -> list[ArtifactRef | KernelModule]:
-    """Return every artifact entry (anything with a ``file``) declared by any manifest variant."""
+    """Return every artifact entry (anything with a ``file``) declared by any manifest variant.
+
+    The entries of ``artifacts`` come first, then the top-level file references (such as ``simulation``).
+    """
     refs: list[Any] = []
     artifacts = getattr(manifest, "artifacts", None)
-    if artifacts is None:
-        return refs
-    for field_name in type(artifacts).model_fields:
-        value = getattr(artifacts, field_name, None)
-        if value is None:
-            continue
-        if isinstance(value, list):
-            refs.extend(item for item in value if hasattr(item, "file"))
-        elif hasattr(value, "file"):
-            refs.append(value)
+    if artifacts is not None:
+        for field_name in type(artifacts).model_fields:
+            value = getattr(artifacts, field_name, None)
+            if value is None:
+                continue
+            if isinstance(value, list):
+                refs.extend(item for item in value if hasattr(item, "file"))
+            elif hasattr(value, "file"):
+                refs.append(value)
+    refs.extend(top_level_file_refs(manifest))
     return refs

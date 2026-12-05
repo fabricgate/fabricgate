@@ -12,7 +12,8 @@ from pydantic import TypeAdapter, ValidationError
 from fabricgate.client.publisher import PublishError, collect_artifacts, load_design_index, promote_platforms
 from fabricgate.client.registry_client import RegistryClient, RegistryError
 from fabricgate.models.cli import PushResult
-from fabricgate.models.common import PlatformId
+from fabricgate.models.common import PlatformId, load_yaml
+from fabricgate.models.platform_manifest import TOP_LEVEL_FILE_REFS
 from fabricgate.sdk._helpers import (
     ExitKind,
     SDKError,
@@ -64,6 +65,49 @@ def _upload_artifacts_directly(
             continue  # already stored, or an identical part under another platform
         client.upload_artifact(ticket, artifact_parts[key])
         uploaded.add((filename, sha))
+
+
+def _top_level_files(metadata_files: Mapping[str, bytes]) -> dict[str, list[str]]:
+    """``{platform: [file]}`` of the top-level file references (such as ``simulation``) in the manifests to push."""
+    expected: dict[str, list[str]] = {}
+    for key, data in metadata_files.items():
+        if not key.startswith("platform:"):
+            continue
+        # Platform IDs contain "/" but never ":", so the first ":" ends the ID.
+        platform, part = key.removeprefix("platform:").split(":", 1)
+        if part != "manifest":
+            continue
+        manifest = load_yaml(data)  # validated by collect_artifacts; a reference may still be null
+        refs = [manifest.get(name) for name in TOP_LEVEL_FILE_REFS]
+        if files := [ref["file"] for ref in refs if isinstance(ref, dict)]:
+            expected[platform] = files
+    return expected
+
+
+def _check_top_level_files(
+    client: RegistryClient,
+    namespace: str,
+    design: str,
+    version: str,
+    expected: Mapping[str, list[str]],
+) -> None:
+    """Fail when the registry did not store a top-level referenced file: registries that predate one drop it."""
+    ref = f"{namespace}/{design}:{version}"
+    try:
+        detail = client.get_version(namespace, design, version)
+    except RegistryError as exc:
+        msg = f"Published {ref}, but could not check that the registry stored its top-level file references: {exc}"
+        raise SDKError(msg, code=exc.kind) from exc
+    stored = {str(entry.platform): {item.filename for item in entry.artifacts} for entry in detail.platforms}
+    for platform, files in expected.items():
+        if missing := [name for name in files if name not in stored.get(platform, set())]:
+            msg = (
+                f"Published {ref}, but the registry did not store {', '.join(missing)} for {platform}: "
+                "it does not support top-level file references such as simulation. "
+                f"Yank the version (fabricgate yank {ref}) and push a new version without the reference, "
+                "or once the registry supports it."
+            )
+            raise SDKError(msg, code=ExitKind.INFRA)
 
 
 def push(
@@ -164,11 +208,14 @@ def push(
     # 256MB, so the bytes cannot go through the registry at all.
     artifact_parts = {key: data for key, data in files.items() if ":artifact:" in key}
     metadata_files = {key: data for key, data in files.items() if key not in artifact_parts}
+    top_level_files = _top_level_files(metadata_files)
 
     with _registry_errors(), RegistryClient(base_url=registry, token=effective_token) as client:
         if artifact_parts:
             _upload_artifacts_directly(client, ns, design, artifact_parts)
         response = client.publish_version(ns, design, version, metadata_files)
+        if top_level_files:
+            _check_top_level_files(client, ns, design, version, top_level_files)
         quota_warning: str | None = None
         try:
             quota_response = client.get_namespace_quota(ns)

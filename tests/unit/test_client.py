@@ -1265,6 +1265,26 @@ def test_artifact_refs_include_kernel_modules() -> None:
     assert [ref.file for ref in validator.artifact_refs(manifest)] == ["design.bit.bin", "blink.ko"]
 
 
+def test_artifact_refs_include_the_simulation_after_the_artifacts() -> None:
+    from fabricgate.models.platform_manifest import parse_platform_manifest
+
+    manifest = parse_platform_manifest(
+        yaml.safe_dump(
+            {
+                "runtime": "nanopynq",
+                "board": "tangnano9k",
+                "design_ref": "test-ns/blink:1.0.0",
+                "artifacts": {
+                    "bitstream": {"file": "base.fs", "sha256": "a" * 64},
+                    "metadata": {"file": "base.npq", "sha256": "b" * 64},
+                },
+                "simulation": {"file": "base.wasm", "sha256": "c" * 64},
+            }
+        )
+    )
+    assert [ref.file for ref in validator.artifact_refs(manifest)] == ["base.fs", "base.npq", "base.wasm"]
+
+
 def test_find_index_path_prefers_yaml(tmp_path: Path) -> None:
     from fabricgate.client.publisher import _find_index_path
 
@@ -1686,6 +1706,47 @@ def test_npq_cannot_be_published_by_url(tmp_path: Path) -> None:
     _write_nanopynq_project(tmp_path, _npq())
     with pytest.raises(PublishError, match="cannot be published by URL"):
         _collect(tmp_path, artifact_urls={"base.npq": "https://example.com/base.npq"})
+
+
+_WASM = b"\x00asm\x01\x00\x00\x00"
+
+
+def _add_simulation(root: Path, sha256: str | None = None) -> None:
+    """Give the project of :func:`_write_nanopynq_project` a ``simulation`` (base.wasm)."""
+    platform_dir = root / "tangnano9k" / "nanopynq"
+    (platform_dir / "base.wasm").write_bytes(_WASM)
+    manifest_path = platform_dir / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text())
+    data["simulation"] = {"file": "base.wasm", "sha256": sha256 or hashlib.sha256(_WASM).hexdigest()}
+    manifest_path.write_text(yaml.safe_dump(data))
+
+
+def test_collect_artifacts_uploads_the_simulation(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_simulation(tmp_path)
+    assert _collect(tmp_path)["platform:tangnano9k/nanopynq:artifact:base.wasm"] == _WASM
+
+
+def test_collect_artifacts_fills_a_placeholder_simulation_sha256(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_simulation(tmp_path, sha256="a" * 64)
+    manifest = yaml.safe_load(_collect(tmp_path)["platform:tangnano9k/nanopynq:manifest"])
+    assert manifest["simulation"]["sha256"] == hashlib.sha256(_WASM).hexdigest()
+
+
+def test_collect_artifacts_checks_the_simulation_sha256(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_simulation(tmp_path, sha256="ab" * 32)
+    with pytest.raises(PublishError, match=r"Digest mismatch for .*base\.wasm"):
+        _collect(tmp_path)
+
+
+def test_collect_artifacts_needs_the_simulation_file(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_simulation(tmp_path)
+    (tmp_path / "tangnano9k" / "nanopynq" / "base.wasm").unlink()
+    with pytest.raises(PublishError, match=r"Artifact not found: .*base\.wasm"):
+        _collect(tmp_path)
 
 
 # ---------------------------------------------------------------------------

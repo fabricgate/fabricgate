@@ -593,6 +593,11 @@ artifacts:
     file: <filename>.npq
     sha256: <64-hex>
 
+# Optional: WebAssembly build of the design for a simulator in the browser (§5.2)
+simulation:                     # top level, beside artifacts
+  file: <filename>.wasm
+  sha256: <64-hex>
+
 # Optional (common fields)
 design_portability: <string>
 interfaces: [ ... ]
@@ -616,6 +621,16 @@ interfaces: [ ... ]
 - No `.dtbo` and no kernel modules.
 - Until 0.6.0 the manifest itself carried `ips`, `transport`, `mtu` and `mcu`. These are removed; a manifest that
   still has them and no `artifacts.metadata` is rejected with a message naming the migration.
+- `simulation` (optional) is a WebAssembly build of the design that a simulator in the browser loads. It is a
+  top-level file reference (§8): it sits beside `artifacts`, not inside it, so clients that predate it ignore it.
+  - FabricGate does not interpret the module. The functions it exports are agreed between the module and the
+    simulator that loads it.
+  - Its file name ends in `.wasm` (case-insensitive), and no other file of the platform (`artifacts.bitstream`,
+    `artifacts.metadata`, `attestation.bundle`) may end in `.wasm`: a simulator finds the module by that extension
+    in the version's file list.
+  - Only `nanopynq` defines `simulation`. `fabricgate push` rejects it in a manifest of another runtime.
+  - Push uploads it and pull downloads it as it does an artifact. After publishing a manifest with `simulation`,
+    push reads the version back and fails when the registry did not store the file (cli-specification.md §3.2).
 
 ### 5.3 Example
 
@@ -742,6 +757,8 @@ tool_requirements:
 | `interfaces` entries should have unique `name` | Warning |
 | `artifacts.bitstream.file` の拡張子が runtime の既知拡張子 allowlist 外（§2.9, ADR-011） | Warning |
 | `attestation.bundle` present → `attestation.transparency_log_url` must be non-empty | Error |
+| `simulation` is set for a runtime other than `nanopynq` (§5.2) | Error (a published manifest is read without it) |
+| `simulation.file` does not end in `.wasm`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`) does (§5.2) | Error (not checked for a published manifest) |
 
 ## 7.5 `attestation` (optional)
 
@@ -782,3 +799,18 @@ New runtimes are added by:
 4. Registering the runtime with FabricGate (optional — permissive mode allows unknown runtimes)
 
 The common envelope (`schema`, `runtime`, `device`, `design_ref`, `artifacts.bitstream`) is stable. Runtime-specific fields can evolve independently.
+
+### 8.1 Top-level file references
+
+A file that goes with a design but is not one of a runtime's artifacts is added as a top-level field of the
+manifest, one `ArtifactRef` (`file`, `sha256`) per field, beside `artifacts`. The only one so far is `simulation`
+(`nanopynq`, §5.2).
+
+- Each runtime's `artifacts` rejects unknown keys, so a new entry there would make older clients reject every
+  manifest that uses it. The top level ignores unknown fields: an older client reads such a manifest, and pulls and
+  verifies the version without the file.
+- Push, pull and verify treat a top-level reference as they do an artifact: the file is uploaded and downloaded,
+  its digest is checked, and its name follows the same rules (client-behavior.md §10.3).
+- A field is defined only for the runtimes that list it. Push rejects it for any other runtime; a published
+  manifest of another runtime is read without it.
+- `schema` stays `fabricgate-platform/v1`.

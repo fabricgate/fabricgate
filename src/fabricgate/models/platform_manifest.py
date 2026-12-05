@@ -11,7 +11,16 @@ import logging
 import posixpath
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self, Union
 
-from pydantic import ConfigDict, Discriminator, Field, Tag, TypeAdapter, ValidationError, model_validator
+from pydantic import (
+    ConfigDict,
+    Discriminator,
+    Field,
+    Tag,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    model_validator,
+)
 
 from fabricgate.models.common import (
     ApiResponseModel,
@@ -78,6 +87,24 @@ class ArtifactRef(FabricGateModel):
 
     file: str
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+# Files referenced at the top level of a manifest, beside ``artifacts`` (platform-manifest-schema.md §8).
+# Each is an ``ArtifactRef`` field of the runtimes that define it; clients that predate a field ignore it.
+TOP_LEVEL_FILE_REFS = ("simulation",)
+
+
+def _is_published(info: ValidationInfo) -> bool:
+    """Whether the manifest is already in the registry (``parse_platform_manifest(published=True)``)."""
+    return isinstance(info.context, dict) and info.context.get("published") is True
+
+
+def _is_artifact_ref(value: object) -> bool:
+    try:
+        ArtifactRef.model_validate(value)
+    except ValidationError:
+        return False
+    return True
 
 
 class KernelModule(FabricGateModel):
@@ -247,6 +274,26 @@ class PlatformManifestBase(FabricGateModel):
     interfaces: list[Interface] = Field(default_factory=list)
     dependencies: list[Dependency] = Field(default_factory=list, max_length=20)
 
+    @model_validator(mode="before")
+    @classmethod
+    def reject_unsupported_file_refs(cls, data: object, info: ValidationInfo) -> object:
+        """Refuse a top-level file reference the runtime does not define, which ``extra="ignore"`` would drop.
+
+        A published manifest loads without such a reference, or one that is not an ``ArtifactRef``:
+        clients and registries before the field ignored it, so it may hold anything.
+        """
+        if not isinstance(data, dict):
+            return data
+        if _is_published(info):
+            return {
+                key: value
+                for key, value in data.items()
+                if key not in TOP_LEVEL_FILE_REFS or (key in cls.model_fields and _is_artifact_ref(value))
+            }
+        if unsupported := [name for name in TOP_LEVEL_FILE_REFS if name in data and name not in cls.model_fields]:
+            raise ValueError(f"{', '.join(unsupported)} is not supported for runtime '{data.get('runtime')}'")
+        return data
+
     @model_validator(mode="after")
     def validate_shell_dependency_consistency(self) -> Self:
         """Validate bitstream_type / shell_dependency consistency."""
@@ -342,10 +389,16 @@ class NanopynqArtifacts(FabricGateModel):
 
 
 class NanopynqManifest(PlatformManifestBase):
-    """Platform Manifest — nanopynq runtime (Phase 3)."""
+    """Platform Manifest — nanopynq runtime (Phase 3).
+
+    ``simulation`` is an optional WebAssembly build of the design (``.wasm``) for a simulator in the
+    browser, which finds it by that extension; no other file of the platform may end in ``.wasm``
+    (platform-manifest-schema.md §5.2).
+    """
 
     runtime: Literal["nanopynq"] = "nanopynq"
     artifacts: NanopynqArtifacts
+    simulation: ArtifactRef | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -370,6 +423,26 @@ class NanopynqManifest(PlatformManifestBase):
         if posixpath.splitext(filename)[1].lower() != ".npq":
             logger.warning("nanopynq metadata file '%s' does not have the '.npq' extension — accepted anyway", filename)
         return self
+
+    @model_validator(mode="after")
+    def check_wasm_extension(self, info: ValidationInfo) -> Self:
+        """``simulation`` must be the platform's only ``.wasm`` file; published manifests are not checked."""
+        if _is_published(info):
+            return self
+        if self.simulation is not None and not _is_wasm(self.simulation.file):
+            raise ValueError(f"nanopynq simulation file '{self.simulation.file}' must end in '.wasm'")
+        others = [("bitstream", self.artifacts.bitstream.file), ("metadata", self.artifacts.metadata.file)]
+        if self.attestation is not None:
+            # The registry lists the bundle among the platform's files too.
+            others.append(("attestation bundle", self.attestation.bundle))
+        for name, filename in others:
+            if _is_wasm(filename):
+                raise ValueError(f"nanopynq {name} '{filename}' must not end in '.wasm', which marks the simulation")
+        return self
+
+
+def _is_wasm(filename: str) -> bool:
+    return posixpath.splitext(filename)[1].lower() == ".wasm"
 
 
 # ---------------------------------------------------------------------------
@@ -433,4 +506,10 @@ def parse_platform_manifest(content: str, *, published: bool = False) -> Platfor
             _device_family_adapter.validate_python(data["device_family"])
         except ValidationError:
             data = {**data, "device_family": None}
-    return _platform_manifest_adapter.validate_python(data)
+    return _platform_manifest_adapter.validate_python(data, context={"published": published})
+
+
+def top_level_file_refs(manifest: PlatformManifestBase) -> list[ArtifactRef]:
+    """Return the top-level file references (``TOP_LEVEL_FILE_REFS``) that *manifest* sets."""
+    refs = (getattr(manifest, name, None) for name in TOP_LEVEL_FILE_REFS)
+    return [ref for ref in refs if isinstance(ref, ArtifactRef)]

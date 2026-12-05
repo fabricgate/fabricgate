@@ -393,7 +393,7 @@
       "type": "object"
     },
     "NanopynqManifest": {
-      "description": "Platform Manifest — nanopynq runtime (Phase 3).",
+      "description": "Platform Manifest — nanopynq runtime (Phase 3).\n\n``simulation`` is an optional WebAssembly build of the design (``.wasm``) for a simulator in the\nbrowser, which finds it by that extension; no other file of the platform may end in ``.wasm``\n(platform-manifest-schema.md §5.2).",
       "properties": {
         "schema": {
           "default": "fabricgate-platform/v1",
@@ -432,6 +432,17 @@
         },
         "artifacts": {
           "$ref": "#/$defs/NanopynqArtifacts"
+        },
+        "simulation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         },
         "bitstream_type": {
           "anyOf": [

@@ -39,6 +39,7 @@ from fabricgate.models.platform_manifest import (
     ProgrammerManifest,
     PynqManifest,
     parse_platform_manifest,
+    top_level_file_refs,
 )
 
 FIXTURES = Path(__file__).resolve().parent.parent / "fixtures"
@@ -1122,6 +1123,81 @@ _MANIFEST_DATA = pytest.mark.parametrize(
     [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _nanopynq_manifest_data, _programmer_manifest_data],
     ids=lambda make: make()["runtime"],
 )
+
+
+_SIM_REF = {"file": "blink.wasm", "sha256": "44" * 32}
+
+
+class TestSimulationRef:
+    """The top-level ``simulation`` reference: nanopynq only, the platform's only ``.wasm`` file."""
+
+    def test_nanopynq_accepts_a_wasm_simulation(self):
+        manifest = parse_platform_manifest(yaml.safe_dump({**_nanopynq_manifest_data(), "simulation": _SIM_REF}))
+        assert manifest.simulation == ArtifactRef(**_SIM_REF)
+        assert top_level_file_refs(manifest) == [ArtifactRef(**_SIM_REF)]
+
+    def test_simulation_is_optional(self):
+        manifest = parse_platform_manifest(yaml.safe_dump(_nanopynq_manifest_data()))
+        assert manifest.simulation is None
+        assert top_level_file_refs(manifest) == []
+
+    @pytest.mark.parametrize("data", [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _programmer_manifest_data])
+    def test_other_runtimes_refuse_it(self, data):
+        """``extra="ignore"`` would drop it silently, and the file would never be uploaded."""
+        with pytest.raises(ValidationError, match="simulation is not supported for runtime"):
+            parse_platform_manifest(yaml.safe_dump({**data(), "simulation": _SIM_REF}))
+
+    @pytest.mark.parametrize("name", ["blink.bin", "blink", "blink.wasm.gz"])
+    def test_the_simulation_must_end_in_wasm(self, name):
+        data = {**_nanopynq_manifest_data(), "simulation": {**_SIM_REF, "file": name}}
+        with pytest.raises(ValidationError, match=r"must end in '\.wasm'"):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_the_extension_is_compared_case_insensitively(self):
+        data = {**_nanopynq_manifest_data(), "simulation": {**_SIM_REF, "file": "blink.WASM"}}
+        assert parse_platform_manifest(yaml.safe_dump(data)).simulation.file == "blink.WASM"
+
+    @pytest.mark.parametrize("artifact", ["bitstream", "metadata"])
+    def test_no_other_file_may_end_in_wasm(self, artifact):
+        """The frontend finds the simulation by its extension in the version's file list."""
+        data = _nanopynq_manifest_data()
+        data["artifacts"][artifact]["file"] = "blink.Wasm"
+        with pytest.raises(ValidationError, match=re.escape(f"{artifact} 'blink.Wasm' must not end in '.wasm'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_the_attestation_bundle_may_not_end_in_wasm(self):
+        """The registry lists the bundle among the platform's files."""
+        bundle = {"bundle": "sig.wasm", "transparency_log_url": "https://rekor.sigstore.dev"}
+        data = {**_nanopynq_manifest_data(), "simulation": _SIM_REF, "attestation": bundle}
+        with pytest.raises(ValidationError, match=re.escape("attestation bundle 'sig.wasm' must not end in '.wasm'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_a_null_simulation_is_absent(self):
+        manifest = parse_platform_manifest(yaml.safe_dump({**_nanopynq_manifest_data(), "simulation": None}))
+        assert top_level_file_refs(manifest) == []
+
+    def test_the_simulation_is_an_artifact_ref(self):
+        data = {**_nanopynq_manifest_data(), "simulation": {**_SIM_REF, "extra": 1}}
+        with pytest.raises(ValidationError, match="simulation"):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    @pytest.mark.parametrize("data", [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _programmer_manifest_data])
+    def test_a_published_manifest_of_another_runtime_loads_without_it(self, data):
+        """Clients and registries before the field ignored it on any runtime."""
+        manifest = parse_platform_manifest(yaml.safe_dump({**data(), "simulation": _SIM_REF}), published=True)
+        assert top_level_file_refs(manifest) == []
+
+    @pytest.mark.parametrize("value", ["blink.wasm", {"file": "blink.wasm"}, {**_SIM_REF, "sha256": "x"}, None])
+    def test_a_published_manifest_loads_without_a_simulation_that_is_not_an_artifact_ref(self, value):
+        content = yaml.safe_dump({**_nanopynq_manifest_data(), "simulation": value})
+        assert parse_platform_manifest(content, published=True).simulation is None
+
+    def test_a_published_manifest_skips_the_extension_checks(self):
+        data = {**_nanopynq_manifest_data(), "simulation": {**_SIM_REF, "file": "blink.bin"}}
+        data["artifacts"]["metadata"]["file"] = "blink.wasm"
+        manifest = parse_platform_manifest(yaml.safe_dump(data), published=True)
+        assert manifest.simulation.file == "blink.bin"
+        assert manifest.artifacts.metadata.file == "blink.wasm"
 
 
 class TestDeviceFamilyForm:

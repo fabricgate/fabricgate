@@ -23,7 +23,12 @@ from fabricgate.client.validator import (
 )
 from fabricgate.models.common import has_yaml_anchors_or_aliases, load_yaml
 from fabricgate.models.design_index import DesignIndex
-from fabricgate.models.platform_manifest import NanopynqManifest, PlatformManifest, parse_platform_manifest
+from fabricgate.models.platform_manifest import (
+    TOP_LEVEL_FILE_REFS,
+    NanopynqManifest,
+    PlatformManifest,
+    parse_platform_manifest,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -45,7 +50,8 @@ def _fill_placeholder_sha256(manifest: bytes, hashes: Mapping[str, str], name: s
     Parsed from the bytes rather than dumped from the model, so the other fields keep the values written.
     """
     data = load_yaml(manifest)
-    for value in data["artifacts"].values():
+    top_level = [data[name] for name in TOP_LEVEL_FILE_REFS if name in data]
+    for value in [*data["artifacts"].values(), *top_level]:
         for entry in value if isinstance(value, list) else [value]:
             if (
                 isinstance(entry, dict)

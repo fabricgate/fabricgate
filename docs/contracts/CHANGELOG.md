@@ -9,6 +9,15 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Added
+
+- Platform Manifest: `simulation`, an optional `ArtifactRef` (`file`, `sha256`) of the `nanopynq` runtime at the top level of the manifest, beside `artifacts`. It is a WebAssembly build of the design (`.wasm`) for a simulator in the browser, and FabricGate does not interpret it (platform-manifest-schema.md §5.2). It is the first top-level file reference (§8.1): each runtime's `artifacts` rejects unknown keys while the top level ignores them, so clients before this release read a manifest with `simulation`, and pull and verify the version without the file. `platform-manifest.schema.json` lists `simulation` under `NanopynqManifest`. `fabricgate push`, `pull` and `verify` treat the file as they do an artifact: it is uploaded and downloaded, its digest is checked (push fills in a placeholder sha256), and its name follows the artifact name rules. Its name must end in `.wasm` (case-insensitive) and no other file of the platform may, the attestation bundle included (exit 3 on push). A manifest read from the registry (`parse_platform_manifest(..., published=True)`, as pull and verify read it) is not checked for either, and a `simulation` there that is not an `ArtifactRef`, or that belongs to another runtime, is read as absent. New in the SDK: `fabricgate.models.platform_manifest.TOP_LEVEL_FILE_REFS` and `top_level_file_refs(manifest)`; `fabricgate.client.validator.artifact_refs()` returns the top-level references after the entries of `artifacts`.
+- `fabricgate push` (and the SDK's `push()`) reads the version back (`GET .../versions/{version}`) after publishing a manifest with a top-level file reference, because a registry that predates the reference drops its file silently and publishes the version without it. When the file is not listed for its platform, push fails with exit 4 (`INFRA`): `Published <ref>, but the registry did not store <file> for <platform>: it does not support top-level file references such as simulation. ...`. The version stays published without the file; the message suggests yanking it. When the version cannot be read, push fails with `Published <ref>, but could not check that the registry stored its top-level file references: <reason>` and the exit code of that failure (exit 4 for a network error). A push without a top-level file reference sends no extra request (cli-specification.md §3.2). No API change.
+
+### Changed
+
+- `fabricgate push` rejects (exit 3) a `simulation` key in a manifest of a runtime other than `nanopynq`, which it used to ignore, and a `nanopynq` manifest whose `artifacts.bitstream`, `artifacts.metadata` or `attestation.bundle` file name ends in `.wasm`, which it used to accept (with a warning for the bitstream's extension). Manifests already in the registry are read as before.
+
 ## [0.10.0] - 2026-12-03
 
 ### Changed
