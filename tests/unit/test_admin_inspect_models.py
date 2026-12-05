@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import pytest
+from pydantic import ValidationError
+
 from fabricgate.models.api.responses import (
     AdminExternalHostEntry,
     AdminExternalHostsResponse,
@@ -36,9 +39,13 @@ def test_admin_external_hosts_response_roundtrip() -> None:
             extensions={".bit": 1, ".hwh": 2},
         )
     ]
+    assert model.model_dump() == payload
     # ApiResponseModel tolerates unknown fields (ADR-014).
     tolerant = AdminExternalHostsResponse.model_validate({**payload, "future_field": True})
     assert tolerant.total_external_artifacts == 3
+
+    with pytest.raises(ValidationError):
+        AdminExternalHostEntry.model_validate({"host": "example.com"})
 
 
 def test_admin_platform_summary_response_roundtrip() -> None:
@@ -59,15 +66,6 @@ def test_admin_platform_summary_response_roundtrip() -> None:
     }
     model = AdminPlatformSummaryResponse.model_validate(payload)
     assert model.total_platforms == 4
-    assert model.runtimes == [
-        AdminRuntimeSummaryEntry(
-            runtime="nanopynq",
-            platform_count=4,
-            active_count=2,
-            yanked_count=1,
-            suspended_namespace_count=1,
-            external_artifact_count=0,
-            registry_artifact_count=9,
-            artifact_extensions={".fs": 4, ".npq": 4, ".wasm": 1},
-        )
-    ]
+    assert model.model_dump() == payload
+    with pytest.raises(ValidationError):
+        AdminRuntimeSummaryEntry.model_validate({"runtime": "nanopynq"})

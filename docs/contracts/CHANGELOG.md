@@ -11,7 +11,7 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ### Added
 
-- `openapi.yaml` / `openapi.json`: added read-only platform-admin inspection endpoints `GET /api/v1/admin/artifacts/external-hosts` (`AdminExternalHostsResponse`, `AdminExternalHostEntry`) and `GET /api/v1/admin/platforms/summary` (`AdminPlatformSummaryResponse`, `AdminRuntimeSummaryEntry`) for operational auditing of external artifact hosts and runtime/artifact counts without direct DB access or download counter side effects. No schema change.
+- `openapi.yaml` / `openapi.json`: added read-only platform-admin inspection endpoints `GET /api/v1/admin/artifacts/external-hosts` (`AdminExternalHostsResponse`, `AdminExternalHostEntry`) and `GET /api/v1/admin/platforms/summary` (`AdminPlatformSummaryResponse`, `AdminRuntimeSummaryEntry`) for operational auditing of external artifact hosts and runtime/artifact counts without direct DB access or download counter side effects. Additive only: existing endpoints and schemas are unchanged.
 
 ## [0.11.0] - 2026-12-05
 
