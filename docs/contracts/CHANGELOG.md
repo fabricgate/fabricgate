@@ -9,6 +9,8 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-05
+
 ### Added
 
 - Platform Manifest: `simulation`, an optional `ArtifactRef` (`file`, `sha256`) of the `nanopynq` runtime at the top level of the manifest, beside `artifacts`. It is a WebAssembly build of the design (`.wasm`) for a simulator in the browser, and FabricGate does not interpret it (platform-manifest-schema.md §5.2). It is the first top-level file reference (§8.1): each runtime's `artifacts` rejects unknown keys while the top level ignores them, so clients before this release read a manifest with `simulation`, and pull and verify the version without the file. `platform-manifest.schema.json` lists `simulation` under `NanopynqManifest`. `fabricgate push`, `pull` and `verify` treat the file as they do an artifact: it is uploaded and downloaded, its digest is checked (push fills in a placeholder sha256), and its name follows the artifact name rules. Its name must end in `.wasm` (case-insensitive) and no other file of the platform may, the attestation bundle included (exit 3 on push). A manifest read from the registry (`parse_platform_manifest(..., published=True)`, as pull and verify read it) is not checked for either, and a `simulation` there that is not an `ArtifactRef`, or that belongs to another runtime, is read as absent. New in the SDK: `fabricgate.models.platform_manifest.TOP_LEVEL_FILE_REFS` and `top_level_file_refs(manifest)`; `fabricgate.client.validator.artifact_refs()` returns the top-level references after the entries of `artifacts`.
