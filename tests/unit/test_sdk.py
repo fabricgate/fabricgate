@@ -5255,9 +5255,11 @@ def test_push_validation_error_from_index_load(tmp_path: Path) -> None:
     assert exc_info.value.code == ExitKind.INVALID
 
 
-# Far deeper than PyYAML (about 500 levels) and json (1000 on 3.11, 10000 on 3.12 and 3.13) recurse (#248).
+# Far deeper than json (1000 on 3.11, 10000 on 3.12 and 3.13) and PyYAML (about 500 levels) recurse (#248).
+# Keep YAML nesting separate: PyYAML's pure-Python scanner spends ~46s on 100k levels (#310).
 _TOO_DEEP = 100_000
-_TOO_DEEP_YAML = "x: " + "[" * _TOO_DEEP + "]" * _TOO_DEEP
+_TOO_DEEP_YAML_DEPTH = 2_000
+_TOO_DEEP_YAML = "x: " + "[" * _TOO_DEEP_YAML_DEPTH + "]" * _TOO_DEEP_YAML_DEPTH
 
 
 @pytest.mark.parametrize(
