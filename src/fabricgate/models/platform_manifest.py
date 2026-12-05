@@ -442,7 +442,8 @@ class NanopynqManifest(PlatformManifestBase):
 
 
 def _is_wasm(filename: str) -> bool:
-    return posixpath.splitext(filename)[1].lower() == ".wasm"
+    # Not posixpath.splitext, which gives a file named just ".wasm" no extension.
+    return filename.lower().endswith(".wasm")
 
 
 # ---------------------------------------------------------------------------

@@ -1157,12 +1157,13 @@ class TestSimulationRef:
         data = {**_nanopynq_manifest_data(), "simulation": {**_SIM_REF, "file": "blink.WASM"}}
         assert parse_platform_manifest(yaml.safe_dump(data)).simulation.file == "blink.WASM"
 
+    @pytest.mark.parametrize("name", ["blink.Wasm", ".wasm"])
     @pytest.mark.parametrize("artifact", ["bitstream", "metadata"])
-    def test_no_other_file_may_end_in_wasm(self, artifact):
+    def test_no_other_file_may_end_in_wasm(self, artifact, name):
         """The frontend finds the simulation by its extension in the version's file list."""
         data = _nanopynq_manifest_data()
-        data["artifacts"][artifact]["file"] = "blink.Wasm"
-        with pytest.raises(ValidationError, match=re.escape(f"{artifact} 'blink.Wasm' must not end in '.wasm'")):
+        data["artifacts"][artifact]["file"] = name
+        with pytest.raises(ValidationError, match=re.escape(f"{artifact} '{name}' must not end in '.wasm'")):
             parse_platform_manifest(yaml.safe_dump(data))
 
     def test_the_attestation_bundle_may_not_end_in_wasm(self):
