@@ -2557,6 +2557,65 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/admin/artifacts/external-hosts:
+    get:
+      tags:
+      - admin
+      summary: Get External Hosts
+      description: Aggregate external artifact hosts by ``(host, runtime)`` (admin
+        only).
+      operationId: get_external_hosts_api_v1_admin_artifacts_external_hosts_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminExternalHostsResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/admin/platforms/summary:
+    get:
+      tags:
+      - admin
+      summary: Get Platform Summary
+      description: Aggregate platform and artifact counts by runtime (admin only).
+      operationId: get_platform_summary_api_v1_admin_platforms_summary_get
+      parameters:
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPlatformSummaryResponse'
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/users/me/api-keys:
     post:
       tags:
@@ -2791,6 +2850,54 @@ components:
       - role
       title: AddMemberRequest
       description: Request model to add a new member to a namespace.
+    AdminExternalHostEntry:
+      properties:
+        host:
+          type: string
+          title: Host
+        runtime:
+          type: string
+          title: Runtime
+        artifact_count:
+          type: integer
+          title: Artifact Count
+        active_count:
+          type: integer
+          title: Active Count
+        yanked_count:
+          type: integer
+          title: Yanked Count
+        extensions:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Extensions
+      type: object
+      required:
+      - host
+      - runtime
+      - artifact_count
+      - active_count
+      - yanked_count
+      - extensions
+      title: AdminExternalHostEntry
+      description: Aggregate count of external artifacts for one host and runtime.
+    AdminExternalHostsResponse:
+      properties:
+        total_external_artifacts:
+          type: integer
+          title: Total External Artifacts
+        entries:
+          items:
+            $ref: '#/components/schemas/AdminExternalHostEntry'
+          type: array
+          title: Entries
+      type: object
+      required:
+      - total_external_artifacts
+      - entries
+      title: AdminExternalHostsResponse
+      description: '``GET /api/v1/admin/artifacts/external-hosts`` response.'
     AdminNamespaceEntry:
       properties:
         name:
@@ -2850,6 +2957,62 @@ components:
       - per_page
       title: AdminNamespaceListResponse
       description: '``GET /api/v1/admin/namespaces`` response.'
+    AdminPlatformSummaryResponse:
+      properties:
+        total_platforms:
+          type: integer
+          title: Total Platforms
+        runtimes:
+          items:
+            $ref: '#/components/schemas/AdminRuntimeSummaryEntry'
+          type: array
+          title: Runtimes
+      type: object
+      required:
+      - total_platforms
+      - runtimes
+      title: AdminPlatformSummaryResponse
+      description: '``GET /api/v1/admin/platforms/summary`` response.'
+    AdminRuntimeSummaryEntry:
+      properties:
+        runtime:
+          type: string
+          title: Runtime
+        platform_count:
+          type: integer
+          title: Platform Count
+        active_count:
+          type: integer
+          title: Active Count
+        yanked_count:
+          type: integer
+          title: Yanked Count
+        suspended_namespace_count:
+          type: integer
+          title: Suspended Namespace Count
+        external_artifact_count:
+          type: integer
+          title: External Artifact Count
+        registry_artifact_count:
+          type: integer
+          title: Registry Artifact Count
+        artifact_extensions:
+          additionalProperties:
+            type: integer
+          type: object
+          title: Artifact Extensions
+      type: object
+      required:
+      - runtime
+      - platform_count
+      - active_count
+      - yanked_count
+      - suspended_namespace_count
+      - external_artifact_count
+      - registry_artifact_count
+      - artifact_extensions
+      title: AdminRuntimeSummaryEntry
+      description: Aggregate platform and artifact counts for one runtime.
     AdminStorageOverview:
       properties:
         total_storage_used:
