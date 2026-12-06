@@ -11,6 +11,7 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ### Added
 
+- `fabricgate build --npq <file> --simulation <file.wasm>` declares the file as the nanopynq manifest's top-level `simulation` (with a placeholder sha256, which push fills) and copies it next to the manifest. `--simulation` without `--npq` is a usage error (exit 2). Additive only: a build without the option writes what it wrote before.
 - `openapi.yaml` / `openapi.json`: added read-only platform-admin inspection endpoints `GET /api/v1/admin/artifacts/external-hosts` (`AdminExternalHostsResponse`, `AdminExternalHostEntry`) and `GET /api/v1/admin/platforms/summary` (`AdminPlatformSummaryResponse`, `AdminRuntimeSummaryEntry`) for operational auditing of external artifact hosts and runtime/artifact counts without direct DB access or download counter side effects. Additive only: existing endpoints and schemas are unchanged.
 
 ## [0.11.0] - 2026-12-05
