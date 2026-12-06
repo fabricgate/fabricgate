@@ -1197,6 +1197,42 @@ class TestBuildNpq:
         files = collect_artifacts(tmp_path / "base", index)
         assert "platform:tangnano9k/nanopynq:artifact:base.npq" in files
 
+    def test_simulation_is_published_with_the_platform(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        wasm = tmp_path / "elsewhere" / "base.wasm"
+        wasm.parent.mkdir()
+        wasm.write_bytes(b"\0asm\x01\0\0\0")
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--simulation", str(wasm))
+        assert result.exit_code == 0, result.output
+
+        platform_dir = tmp_path / "base" / "tangnano9k" / "nanopynq"
+        assert (platform_dir / "base.wasm").read_bytes() == wasm.read_bytes()
+        manifest = yaml.safe_load((platform_dir / "manifest.yaml").read_text())
+        assert manifest["simulation"]["file"] == "base.wasm"
+        assert "simulation" not in manifest["artifacts"]
+
+        index, _ = load_design_index(tmp_path / "base")
+        files = collect_artifacts(tmp_path / "base", index)
+        assert "platform:tangnano9k/nanopynq:artifact:base.wasm" in files
+        pushed = yaml.safe_load(files["platform:tangnano9k/nanopynq:manifest"])
+        assert pushed["simulation"]["sha256"] == hashlib.sha256(wasm.read_bytes()).hexdigest()
+
+    def test_simulation_must_be_a_wasm_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        other = tmp_path / "gowin" / "sim.bin"
+        other.write_bytes(b"x")
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--simulation", str(other))
+        assert result.exit_code == 3, result.output
+        assert "must end in '.wasm'" in result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_simulation_needs_npq(self, tmp_path: Path) -> None:
+        wasm = tmp_path / "base.wasm"
+        wasm.write_bytes(b"\0asm")
+        result = CliRunner().invoke(build_cmd, [str(tmp_path), "--simulation", str(wasm)])
+        assert result.exit_code == 2, result.output
+        assert "--simulation needs --npq" in result.output
+
     @pytest.mark.parametrize(
         ("board", "expected_family"),
         [
