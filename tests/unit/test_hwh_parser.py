@@ -1286,6 +1286,26 @@ class TestBuildNpq:
         assert result.exit_code == 2, result.output
         assert "--notebook needs --npq" in result.output
 
+    def test_notebook_symlink_is_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        target = tmp_path / "real.ipynb"
+        target.write_bytes(b"{}")
+        link = tmp_path / "demo.ipynb"
+        link.symlink_to(target)
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--notebook", str(link))
+        assert result.exit_code == 3, result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_notebook_dry_run_writes_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        nb = tmp_path / "elsewhere" / "demo.ipynb"
+        nb.parent.mkdir()
+        nb.write_bytes(b'{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}')
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--notebook", str(nb), "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "demo.ipynb" in result.output
+        assert not (tmp_path / "base").exists()
+
     @pytest.mark.parametrize(
         ("board", "expected_family"),
         [

@@ -413,7 +413,7 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
 
 **nanopynq（`--npq`）:** `.npq` の `board` をボード、`bitstream.file`（`.npq` と同じディレクトリのファイル）をビットストリームとし、runtime は `nanopynq` に決まる（Runtime は尋ねない）。名前・バージョン・説明・タグは上と同じく尋ねる。書く前に push と同じ `.npq` の確認（platform-manifest-schema.md §5.2）をビットストリームの実際の sha256 で行い、通らなければ exit 3。manifest は bitstream と `metadata`（`.npq`）を宣言し、両方のファイルを manifest と同じディレクトリにコピーするので、そのまま push できる。Board DB に載っているボードなら `device_family` も埋める。`--simulation <path>` を付けると、そのファイルを manifest の上位の `simulation`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.wasm` で終わらなければ exit 3。`--notebook <path>` を付けると、そのファイルを manifest の上位の `notebook`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.ipynb` で終わらなければ exit 3。ファイルの中身は build も push も見ない。
 
-**シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
+**シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム・`--simulation`・`--notebook`）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
 
 **Behavior:**
 
