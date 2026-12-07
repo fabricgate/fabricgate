@@ -91,7 +91,7 @@ class ArtifactRef(FabricGateModel):
 
 # Files referenced at the top level of a manifest, beside ``artifacts`` (platform-manifest-schema.md §8).
 # Each is an ``ArtifactRef`` field of the runtimes that define it; clients that predate a field ignore it.
-TOP_LEVEL_FILE_REFS = ("simulation",)
+TOP_LEVEL_FILE_REFS = ("simulation", "notebook")
 
 
 def _is_published(info: ValidationInfo) -> bool:
@@ -394,11 +394,16 @@ class NanopynqManifest(PlatformManifestBase):
     ``simulation`` is an optional WebAssembly build of the design (``.wasm``) for a simulator in the
     browser, which finds it by that extension; no other file of the platform may end in ``.wasm``
     (platform-manifest-schema.md §5.2).
+
+    ``notebook`` is an optional Jupyter notebook (``.ipynb``) published with the design for trying it
+    in the browser, which finds it by that extension; no other file of the platform may end in
+    ``.ipynb`` (platform-manifest-schema.md §5.2).
     """
 
     runtime: Literal["nanopynq"] = "nanopynq"
     artifacts: NanopynqArtifacts
     simulation: ArtifactRef | None = None
+    notebook: ArtifactRef | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -432,6 +437,8 @@ class NanopynqManifest(PlatformManifestBase):
         if self.simulation is not None and not _is_wasm(self.simulation.file):
             raise ValueError(f"nanopynq simulation file '{self.simulation.file}' must end in '.wasm'")
         others = [("bitstream", self.artifacts.bitstream.file), ("metadata", self.artifacts.metadata.file)]
+        if self.notebook is not None:
+            others.append(("notebook", self.notebook.file))
         if self.attestation is not None:
             # The registry lists the bundle among the platform's files too.
             others.append(("attestation bundle", self.attestation.bundle))
@@ -440,10 +447,33 @@ class NanopynqManifest(PlatformManifestBase):
                 raise ValueError(f"nanopynq {name} '{filename}' must not end in '.wasm', which marks the simulation")
         return self
 
+    @model_validator(mode="after")
+    def check_notebook_extension(self, info: ValidationInfo) -> Self:
+        """``notebook`` must be the platform's only ``.ipynb`` file; published manifests are not checked."""
+        if _is_published(info):
+            return self
+        if self.notebook is not None and not _is_ipynb(self.notebook.file):
+            raise ValueError(f"nanopynq notebook file '{self.notebook.file}' must end in '.ipynb'")
+        others = [("bitstream", self.artifacts.bitstream.file), ("metadata", self.artifacts.metadata.file)]
+        if self.simulation is not None:
+            others.append(("simulation", self.simulation.file))
+        if self.attestation is not None:
+            # The registry lists the bundle among the platform's files too.
+            others.append(("attestation bundle", self.attestation.bundle))
+        for name, filename in others:
+            if _is_ipynb(filename):
+                raise ValueError(f"nanopynq {name} '{filename}' must not end in '.ipynb', which marks the notebook")
+        return self
+
 
 def _is_wasm(filename: str) -> bool:
     # Not posixpath.splitext, which gives a file named just ".wasm" no extension.
     return filename.lower().endswith(".wasm")
+
+
+def _is_ipynb(filename: str) -> bool:
+    # Not posixpath.splitext, which gives a file named just ".ipynb" no extension.
+    return filename.lower().endswith(".ipynb")
 
 
 # ---------------------------------------------------------------------------

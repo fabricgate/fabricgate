@@ -11,8 +11,14 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ### Added
 
+- Platform Manifest: `notebook`, an optional `ArtifactRef` (`file`, `sha256`) of the `nanopynq` runtime at the top level of the manifest, beside `artifacts` and `simulation`. It references a Jupyter notebook (`.ipynb`) published with the design for trying it in the browser, and FabricGate does not interpret it (platform-manifest-schema.md §5.2, §8.1). `platform-manifest.schema.json` lists `notebook` under `NanopynqManifest`, and `fabricgate.models.platform_manifest.TOP_LEVEL_FILE_REFS` now includes `"notebook"`. `fabricgate push`, `pull` and `verify` treat the file as they do an artifact: it is uploaded and downloaded, its digest is checked (push fills in a placeholder sha256), its name follows the artifact name rules, and push reads the version back to check that the registry stored it. Its name must end in `.ipynb` (case-insensitive) and no other file of the platform may, the attestation bundle and `simulation` included (exit 3 on push). A manifest read from the registry (`parse_platform_manifest(..., published=True)`, as pull and verify read it) is not checked for either, and a `notebook` there that is not an `ArtifactRef`, or that belongs to another runtime, is read as absent.
+- `fabricgate build --npq <file> --notebook <file.ipynb>` declares the file as the nanopynq manifest's top-level `notebook` (with a placeholder sha256, which push fills) and copies it next to the manifest. `--notebook` without `--npq` is a usage error (exit 2). Additive only: a build without the option writes what it wrote before.
 - `fabricgate build --npq <file> --simulation <file.wasm>` declares the file as the nanopynq manifest's top-level `simulation` (with a placeholder sha256, which push fills) and copies it next to the manifest. `--simulation` without `--npq` is a usage error (exit 2). Additive only: a build without the option writes what it wrote before.
 - `openapi.yaml` / `openapi.json`: added read-only platform-admin inspection endpoints `GET /api/v1/admin/artifacts/external-hosts` (`AdminExternalHostsResponse`, `AdminExternalHostEntry`) and `GET /api/v1/admin/platforms/summary` (`AdminPlatformSummaryResponse`, `AdminRuntimeSummaryEntry`) for operational auditing of external artifact hosts and runtime/artifact counts without direct DB access or download counter side effects. Additive only: existing endpoints and schemas are unchanged.
+
+### Changed
+
+- `fabricgate push` rejects (exit 3) a `notebook` key in a manifest of a runtime other than `nanopynq`, which it used to ignore, and a `nanopynq` manifest whose `artifacts.bitstream`, `artifacts.metadata`, `attestation.bundle` or `simulation` file name ends in `.ipynb`, which it used to accept (with a warning for the bitstream's extension). Manifests already in the registry are read as before.
 
 ## [0.11.0] - 2026-12-05
 

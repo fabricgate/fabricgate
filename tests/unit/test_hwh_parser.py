@@ -1233,6 +1233,79 @@ class TestBuildNpq:
         assert result.exit_code == 2, result.output
         assert "--simulation needs --npq" in result.output
 
+    def test_notebook_is_published_with_the_platform(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        nb = tmp_path / "elsewhere" / "demo.ipynb"
+        nb.parent.mkdir()
+        nb.write_bytes(b'{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}')
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--notebook", str(nb))
+        assert result.exit_code == 0, result.output
+
+        platform_dir = tmp_path / "base" / "tangnano9k" / "nanopynq"
+        assert (platform_dir / "demo.ipynb").read_bytes() == nb.read_bytes()
+        manifest = yaml.safe_load((platform_dir / "manifest.yaml").read_text())
+        assert manifest["notebook"]["file"] == "demo.ipynb"
+        assert "notebook" not in manifest["artifacts"]
+
+        index, _ = load_design_index(tmp_path / "base")
+        files = collect_artifacts(tmp_path / "base", index)
+        assert "platform:tangnano9k/nanopynq:artifact:demo.ipynb" in files
+        pushed = yaml.safe_load(files["platform:tangnano9k/nanopynq:manifest"])
+        assert pushed["notebook"]["sha256"] == hashlib.sha256(nb.read_bytes()).hexdigest()
+
+    def test_simulation_and_notebook_together(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        wasm = tmp_path / "elsewhere" / "base.wasm"
+        wasm.parent.mkdir()
+        wasm.write_bytes(b"\0asm\x01\0\0\0")
+        nb = tmp_path / "elsewhere" / "demo.ipynb"
+        nb.write_bytes(b'{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}')
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--simulation", str(wasm), "--notebook", str(nb))
+        assert result.exit_code == 0, result.output
+
+        platform_dir = tmp_path / "base" / "tangnano9k" / "nanopynq"
+        assert (platform_dir / "base.wasm").read_bytes() == wasm.read_bytes()
+        assert (platform_dir / "demo.ipynb").read_bytes() == nb.read_bytes()
+        manifest = yaml.safe_load((platform_dir / "manifest.yaml").read_text())
+        assert manifest["simulation"]["file"] == "base.wasm"
+        assert manifest["notebook"]["file"] == "demo.ipynb"
+
+    def test_notebook_must_be_an_ipynb_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        other = tmp_path / "gowin" / "demo.py"
+        other.write_bytes(b"print(1)")
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--notebook", str(other))
+        assert result.exit_code == 3, result.output
+        assert "must end in '.ipynb'" in result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_notebook_needs_npq(self, tmp_path: Path) -> None:
+        nb = tmp_path / "demo.ipynb"
+        nb.write_bytes(b"{}")
+        result = CliRunner().invoke(build_cmd, [str(tmp_path), "--notebook", str(nb)])
+        assert result.exit_code == 2, result.output
+        assert "--notebook needs --npq" in result.output
+
+    def test_notebook_symlink_is_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        target = tmp_path / "real.ipynb"
+        target.write_bytes(b"{}")
+        link = tmp_path / "demo.ipynb"
+        link.symlink_to(target)
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--notebook", str(link))
+        assert result.exit_code == 3, result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_notebook_dry_run_writes_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        nb = tmp_path / "elsewhere" / "demo.ipynb"
+        nb.parent.mkdir()
+        nb.write_bytes(b'{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}')
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--notebook", str(nb), "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "demo.ipynb" in result.output
+        assert not (tmp_path / "base").exists()
+
     @pytest.mark.parametrize(
         ("board", "expected_family"),
         [

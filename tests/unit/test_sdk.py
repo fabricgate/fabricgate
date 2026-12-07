@@ -7648,10 +7648,11 @@ def test_push_board_override_refuses_a_nanopynq_platform(monkeypatch: pytest.Mon
 
 
 _SIM_WASM = b"\x00asm\x01\x00\x00\x00"
+_DEMO_IPYNB = b'{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}'
 
 
-def _write_nanopynq_push_project(root: Path, *, simulation: bool) -> None:
-    """A tangnano9k/nanopynq project: base.fs and base.npq, and base.wasm as its simulation when asked."""
+def _write_nanopynq_push_project(root: Path, *, simulation: bool = False, notebook: bool = False) -> None:
+    """A tangnano9k/nanopynq project: base.fs and base.npq, plus optional simulation/notebook."""
     platform_dir = root / "tangnano9k" / "nanopynq"
     platform_dir.mkdir(parents=True)
     fs_sha = hashlib.sha256(_NPQ_FS).hexdigest()
@@ -7668,6 +7669,9 @@ def _write_nanopynq_push_project(root: Path, *, simulation: bool) -> None:
     if simulation:
         (platform_dir / "base.wasm").write_bytes(_SIM_WASM)
         manifest += f"simulation: {{file: base.wasm, sha256: {hashlib.sha256(_SIM_WASM).hexdigest()}}}\n"
+    if notebook:
+        (platform_dir / "demo.ipynb").write_bytes(_DEMO_IPYNB)
+        manifest += f"notebook: {{file: demo.ipynb, sha256: {hashlib.sha256(_DEMO_IPYNB).hexdigest()}}}\n"
     (platform_dir / "manifest.yaml").write_text(manifest)
     (root / "fabricgate-index.yaml").write_text(
         "schema: fabricgate-index/v1\nname: test-ns/blink\nversion: 1.0.0\n"
@@ -7792,4 +7796,51 @@ def test_pull_fetches_the_simulation_and_verify_checks_it(monkeypatch: pytest.Mo
     assert (tmp_path / "base.wasm").read_bytes() == _SIM_WASM
     result = sdk_api.verify(tmp_path, offline=True)
     assert sorted(item.file for item in result.artifacts) == ["base.fs", "base.npq", "base.wasm"]
+    assert all(item.verified for item in result.artifacts)
+
+
+def test_push_uploads_the_notebook_and_checks_that_the_registry_stored_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_nanopynq_push_project(tmp_path, notebook=True)
+    calls: list[tuple[str, list[str]]] = []
+    _patch_all_rc(monkeypatch, _nanopynq_push_client(calls))
+
+    sdk_api.push(tmp_path, token="tok-test")
+
+    assert calls == [("test-ns/blink:1.0.0", ["base.fs", "base.npq", "demo.ipynb"])]
+
+
+def test_push_fails_when_the_registry_did_not_store_the_notebook(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """A registry that predates the field drops the file silently, and the version is published without it."""
+    _write_nanopynq_push_project(tmp_path, notebook=True)
+    _patch_all_rc(monkeypatch, _nanopynq_push_client([], stored=["base.fs", "base.npq"]))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.push(tmp_path, token="tok-test")
+    message = str(exc_info.value)
+    assert message.startswith("Published test-ns/blink:1.0.0, but the registry did not store demo.ipynb for")
+    assert "fabricgate yank test-ns/blink:1.0.0" in message
+    assert exc_info.value.code == ExitKind.INFRA
+
+
+def test_pull_fetches_the_notebook_and_verify_checks_it(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    class _Client(_FakeNanopynqRegistryClient):
+        def __init__(self, *_args, **_kwargs) -> None:
+            super().__init__()
+            nb = f"notebook:\n  file: demo.ipynb\n  sha256: {hashlib.sha256(_DEMO_IPYNB).hexdigest()}\n"
+            self.manifest_bytes += b"\n" + nb.encode()
+
+        def download_artifact(self, *_args) -> bytes:
+            return _DEMO_IPYNB if _args[-1] == "demo.ipynb" else super().download_artifact(*_args)
+
+    _patch_all_rc(monkeypatch, _Client)
+
+    sdk_api.pull("test-ns/blink:1.0.0", platform="tangnano9k/nanopynq", output=tmp_path, cache_dir=tmp_path / "c")
+
+    assert (tmp_path / "demo.ipynb").read_bytes() == _DEMO_IPYNB
+    result = sdk_api.verify(tmp_path, offline=True)
+    assert sorted(item.file for item in result.artifacts) == ["base.fs", "base.npq", "demo.ipynb"]
     assert all(item.verified for item in result.artifacts)

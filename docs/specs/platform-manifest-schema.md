@@ -598,6 +598,11 @@ simulation:                     # top level, beside artifacts
   file: <filename>.wasm
   sha256: <64-hex>
 
+# Optional: Jupyter notebook published with the design for trying it in the browser (§5.2)
+notebook:                       # top level, beside artifacts
+  file: <filename>.ipynb
+  sha256: <64-hex>
+
 # Optional (common fields)
 design_portability: <string>
 interfaces: [ ... ]
@@ -626,10 +631,20 @@ interfaces: [ ... ]
   - FabricGate does not interpret the module. The functions it exports are agreed between the module and the
     simulator that loads it.
   - Its file name ends in `.wasm` (case-insensitive), and no other file of the platform (`artifacts.bitstream`,
-    `artifacts.metadata`, `attestation.bundle`) may end in `.wasm`: a simulator finds the module by that extension
-    in the version's file list.
+    `artifacts.metadata`, `attestation.bundle`, `notebook`) may end in `.wasm`: a simulator finds the module by that
+    extension in the version's file list.
   - Only `nanopynq` defines `simulation`. `fabricgate push` rejects it in a manifest of another runtime.
   - Push uploads it and pull downloads it as it does an artifact. After publishing a manifest with `simulation`,
+    push reads the version back and fails when the registry did not store the file (cli-specification.md §3.2).
+- `notebook` (optional) is a Jupyter notebook (`.ipynb`) published with the design for trying it in the browser. It
+  is a top-level file reference (§8): it sits beside `artifacts`, not inside it, so clients that predate it ignore it.
+  - FabricGate does not interpret the notebook at publish time (no size cap at publish time either; a browser loader
+    may apply its own limits).
+  - Its file name ends in `.ipynb` (case-insensitive), and no other file of the platform (`artifacts.bitstream`,
+    `artifacts.metadata`, `attestation.bundle`, `simulation`) may end in `.ipynb`: a client finds the notebook by that
+    extension in the version's file list.
+  - Only `nanopynq` defines `notebook`. `fabricgate push` rejects it in a manifest of another runtime.
+  - Push uploads it and pull downloads it as it does an artifact. After publishing a manifest with `notebook`,
     push reads the version back and fails when the registry did not store the file (cli-specification.md §3.2).
 
 ### 5.3 Example
@@ -758,7 +773,9 @@ tool_requirements:
 | `artifacts.bitstream.file` の拡張子が runtime の既知拡張子 allowlist 外（§2.9, ADR-011） | Warning |
 | `attestation.bundle` present → `attestation.transparency_log_url` must be non-empty | Error |
 | `simulation` is set for a runtime other than `nanopynq` (§5.2) | Error (a published manifest is read without it) |
-| `simulation.file` does not end in `.wasm`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`) does (§5.2) | Error (not checked for a published manifest) |
+| `simulation.file` does not end in `.wasm`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `notebook`) does (§5.2) | Error (not checked for a published manifest) |
+| `notebook` is set for a runtime other than `nanopynq` (§5.2) | Error (a published manifest is read without it) |
+| `notebook.file` does not end in `.ipynb`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `simulation`) does (§5.2) | Error (not checked for a published manifest) |
 
 ## 7.5 `attestation` (optional)
 
@@ -803,8 +820,8 @@ The common envelope (`schema`, `runtime`, `device`, `design_ref`, `artifacts.bit
 ### 8.1 Top-level file references
 
 A file that goes with a design but is not one of a runtime's artifacts is added as a top-level field of the
-manifest, one `ArtifactRef` (`file`, `sha256`) per field, beside `artifacts`. The only one so far is `simulation`
-(`nanopynq`, §5.2).
+manifest, one `ArtifactRef` (`file`, `sha256`) per field, beside `artifacts`. So far these are `simulation` and
+`notebook` (`nanopynq`, §5.2).
 
 - Each runtime's `artifacts` rejects unknown keys, so a new entry there would make older clients reject every
   manifest that uses it. The top level ignores unknown fields: an older client reads such a manifest, and pulls and
