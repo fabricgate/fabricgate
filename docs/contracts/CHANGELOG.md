@@ -9,6 +9,8 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+## [0.12.0] - 2026-12-07
+
 ### Added
 
 - Platform Manifest: `notebook`, an optional `ArtifactRef` (`file`, `sha256`) of the `nanopynq` runtime at the top level of the manifest, beside `artifacts` and `simulation`. It references a Jupyter notebook (`.ipynb`) published with the design for trying it in the browser, and FabricGate does not interpret it (platform-manifest-schema.md §5.2, §8.1). `platform-manifest.schema.json` lists `notebook` under `NanopynqManifest`, and `fabricgate.models.platform_manifest.TOP_LEVEL_FILE_REFS` now includes `"notebook"`. `fabricgate push`, `pull` and `verify` treat the file as they do an artifact: it is uploaded and downloaded, its digest is checked (push fills in a placeholder sha256), its name follows the artifact name rules, and push reads the version back to check that the registry stored it. Its name must end in `.ipynb` (case-insensitive) and no other file of the platform may, the attestation bundle and `simulation` included (exit 3 on push). A manifest read from the registry (`parse_platform_manifest(..., published=True)`, as pull and verify read it) is not checked for either, and a `notebook` there that is not an `ArtifactRef`, or that belongs to another runtime, is read as absent.
