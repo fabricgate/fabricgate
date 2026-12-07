@@ -113,6 +113,7 @@ def _make_manifest_stub(
     bitstream_file: str = _BITSTREAM_FILE,
     npq_file: str | None = None,
     simulation_file: str | None = None,
+    notebook_file: str | None = None,
 ) -> str:
     """Return a YAML string for a platform manifest stub.
 
@@ -135,6 +136,9 @@ def _make_manifest_stub(
     if simulation_file is not None:
         # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
         data["simulation"] = {"file": simulation_file, "sha256": placeholder}
+    if notebook_file is not None:
+        # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
+        data["notebook"] = {"file": notebook_file, "sha256": placeholder}
     if device_family:
         data["device_family"] = device_family
     if design_portability:
@@ -229,6 +233,13 @@ def _render_stubs(inputs: _BuildInputs) -> tuple[str, str]:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="With --npq: the design's simulation (.wasm, from `nanopynq build --sim`) to publish with the platform.",
 )
+@click.option(
+    "--notebook",
+    "notebook_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="With --npq: a Jupyter notebook (.ipynb) to publish with the platform.",
+)
 def build_cmd(
     directory: Path,
     namespace: str | None,
@@ -239,6 +250,7 @@ def build_cmd(
     hwh_path_opt: Path | None,
     npq_path: Path | None,
     simulation_path: Path | None,
+    notebook_path: Path | None,
 ) -> None:
     """Generate Platform Manifest and Design Index from a Vivado HWH file or a nanopynq .npq file."""
     if npq_path is not None:
@@ -247,6 +259,7 @@ def build_cmd(
         _build_nanopynq(
             npq_path,
             simulation_path,
+            notebook_path,
             namespace=namespace,
             semver=semver,
             tags=tags,
@@ -256,6 +269,8 @@ def build_cmd(
         return
     if simulation_path is not None:
         raise click.UsageError("--simulation needs --npq: only a nanopynq platform has a simulation")
+    if notebook_path is not None:
+        raise click.UsageError("--notebook needs --npq: only a nanopynq platform has a notebook")
     inputs = _collect_inputs(directory, hwh_path_opt, namespace=namespace, semver=semver, tags=tags)
     index_yaml, manifest_yaml = _render_stubs(inputs)
     _check_pushable(index_yaml, manifest_yaml)
@@ -275,6 +290,7 @@ def build_cmd(
 def _build_nanopynq(
     npq_path: Path,
     simulation_path: Path | None,
+    notebook_path: Path | None,
     *,
     namespace: str | None,
     semver: str | None,
@@ -318,6 +334,7 @@ def _build_nanopynq(
         bitstream_file=bitstream_file,
         npq_file=npq_path.name,
         simulation_file=simulation_path.name if simulation_path else None,
+        notebook_file=notebook_path.name if notebook_path else None,
     )
     platform_id = f"{board}/{runtime}"
     index_yaml = _make_index_stub(
@@ -329,12 +346,13 @@ def _build_nanopynq(
         platform_id,
         index_yaml,
         manifest_yaml,
-        # A simulation named like the bitstream or the .npq cannot get here: the manifest check wants it to be
-        # the platform's only .wasm.
+        # A simulation or notebook named like another file cannot get here: the manifest check wants
+        # simulation to be the platform's only .wasm and notebook its only .ipynb.
         copies={
             bitstream_file: bitstream_path,
             npq_path.name: npq_path,
             **({simulation_path.name: simulation_path} if simulation_path else {}),
+            **({notebook_path.name: notebook_path} if notebook_path else {}),
         },
         missing_bitstream=None,
         output_dir=output_dir,

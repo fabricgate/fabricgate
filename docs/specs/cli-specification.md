@@ -363,7 +363,7 @@ HWH ファイル（nanopynq では `.npq` ファイル）から Platform Manifes
 
 ```
 fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <tag,...>]
-                     [--hwh <path> | --npq <path> [--simulation <path>]] [--output <dir>] [--dry-run]
+                     [--hwh <path> | --npq <path> [--simulation <path>] [--notebook <path>]] [--output <dir>] [--dry-run]
 ```
 
 **Arguments:**
@@ -379,6 +379,7 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
 | `--hwh <path>` | `.hwh` ファイルを明示指定する（ディレクトリの検索はしない）。複数 HWH ファイルが見つかった場合は必須 |
 | `--npq <path>` | nanopynq のプラットフォームを、指定した `.npq` ファイルから作る（HWH は読まず、ディレクトリの検索もしない）。下記「nanopynq（`--npq`）」。`--hwh` と同時には使えない |
 | `--simulation <path>` | `--npq` と一緒に使う。デザインのシミュレーション（`.wasm`。`nanopynq build --sim` が作る）をプラットフォームに添える。下記「nanopynq（`--npq`）」。`--npq` なしでは exit 2 |
+| `--notebook <path>` | `--npq` と一緒に使う。Jupyter ノートブック（`.ipynb`）をプラットフォームに添える。下記「nanopynq（`--npq`）」。`--npq` なしでは exit 2 |
 | `--output <dir>` | 出力先ディレクトリ（デフォルト: カレントディレクトリに `<design_slug>/`） |
 | `--dry-run` | ファイルを書き出さずに生成内容をプレビューする |
 
@@ -410,9 +411,9 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
 7. 生成した index と manifest を push と同じ検証（`DesignIndex` と Platform Manifest のスキーマ）に通す。通らなければ何も書かずに exit 3 で終わる（例: タグが 10 個を超える、説明が 200 文字を超える）。`--dry-run` でも同じ
 8. `fabricgate-index.yaml` と `<board_id>/<runtime>/manifest.yaml` を出力する。`pynq` では manifest が hwh を宣言するので、パースした HWH を manifest と同じディレクトリに `design.hwh` としてコピーする（`linux-fpgamgr` の manifest には hwh が無いのでコピーしない）。manifest は bitstream を `design.bit` として宣言するので、push の前にそのパスへ bitstream を置く。アーティファクトの sha256 はプレースホルダーのままでよい（push が埋める。§3.2）。出力先に `fabricgate-index.yaml` が既にある場合（別のボードで build した後など）は、上書きすると先に書いたプラットフォームが index から消えるので、TTY では上書きするか確認し（既定は No。No なら exit 1）、非 TTY では何も書かずに exit 1 で終わる。`--dry-run` では確認しない
 
-**nanopynq（`--npq`）:** `.npq` の `board` をボード、`bitstream.file`（`.npq` と同じディレクトリのファイル）をビットストリームとし、runtime は `nanopynq` に決まる（Runtime は尋ねない）。名前・バージョン・説明・タグは上と同じく尋ねる。書く前に push と同じ `.npq` の確認（platform-manifest-schema.md §5.2）をビットストリームの実際の sha256 で行い、通らなければ exit 3。manifest は bitstream と `metadata`（`.npq`）を宣言し、両方のファイルを manifest と同じディレクトリにコピーするので、そのまま push できる。Board DB に載っているボードなら `device_family` も埋める。`--simulation <path>` を付けると、そのファイルを manifest の上位の `simulation`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.wasm` で終わらなければ exit 3。ファイルの中身は build も push も見ない。
+**nanopynq（`--npq`）:** `.npq` の `board` をボード、`bitstream.file`（`.npq` と同じディレクトリのファイル）をビットストリームとし、runtime は `nanopynq` に決まる（Runtime は尋ねない）。名前・バージョン・説明・タグは上と同じく尋ねる。書く前に push と同じ `.npq` の確認（platform-manifest-schema.md §5.2）をビットストリームの実際の sha256 で行い、通らなければ exit 3。manifest は bitstream と `metadata`（`.npq`）を宣言し、両方のファイルを manifest と同じディレクトリにコピーするので、そのまま push できる。Board DB に載っているボードなら `device_family` も埋める。`--simulation <path>` を付けると、そのファイルを manifest の上位の `simulation`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.wasm` で終わらなければ exit 3。`--notebook <path>` を付けると、そのファイルを manifest の上位の `notebook`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.ipynb` で終わらなければ exit 3。ファイルの中身は build も push も見ない。
 
-**シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
+**シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム・`--simulation`・`--notebook`）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
 
 **Behavior:**
 
