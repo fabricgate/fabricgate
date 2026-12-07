@@ -1749,6 +1749,47 @@ def test_collect_artifacts_needs_the_simulation_file(tmp_path: Path) -> None:
         _collect(tmp_path)
 
 
+_IPYNB = b'{"nbformat": 4, "nbformat_minor": 5, "metadata": {}, "cells": []}'
+
+
+def _add_notebook(root: Path, sha256: str | None = None) -> None:
+    """Give the project of :func:`_write_nanopynq_project` a ``notebook`` (demo.ipynb)."""
+    platform_dir = root / "tangnano9k" / "nanopynq"
+    (platform_dir / "demo.ipynb").write_bytes(_IPYNB)
+    manifest_path = platform_dir / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text())
+    data["notebook"] = {"file": "demo.ipynb", "sha256": sha256 or hashlib.sha256(_IPYNB).hexdigest()}
+    manifest_path.write_text(yaml.safe_dump(data))
+
+
+def test_collect_artifacts_uploads_the_notebook(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_notebook(tmp_path)
+    assert _collect(tmp_path)["platform:tangnano9k/nanopynq:artifact:demo.ipynb"] == _IPYNB
+
+
+def test_collect_artifacts_fills_a_placeholder_notebook_sha256(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_notebook(tmp_path, sha256="a" * 64)
+    manifest = yaml.safe_load(_collect(tmp_path)["platform:tangnano9k/nanopynq:manifest"])
+    assert manifest["notebook"]["sha256"] == hashlib.sha256(_IPYNB).hexdigest()
+
+
+def test_collect_artifacts_checks_the_notebook_sha256(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_notebook(tmp_path, sha256="ab" * 32)
+    with pytest.raises(PublishError, match=r"Digest mismatch for .*demo\.ipynb"):
+        _collect(tmp_path)
+
+
+def test_collect_artifacts_needs_the_notebook_file(tmp_path: Path) -> None:
+    _write_nanopynq_project(tmp_path, _npq())
+    _add_notebook(tmp_path)
+    (tmp_path / "tangnano9k" / "nanopynq" / "demo.ipynb").unlink()
+    with pytest.raises(PublishError, match=r"Artifact not found: .*demo\.ipynb"):
+        _collect(tmp_path)
+
+
 # ---------------------------------------------------------------------------
 # Concurrent cache writes (#203)
 # ---------------------------------------------------------------------------

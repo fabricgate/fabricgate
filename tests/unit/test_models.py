@@ -1201,6 +1201,92 @@ class TestSimulationRef:
         assert manifest.artifacts.metadata.file == "blink.wasm"
 
 
+_NOTEBOOK_REF = {"file": "demo.ipynb", "sha256": "55" * 32}
+
+
+class TestNotebookRef:
+    """The top-level ``notebook`` reference: nanopynq only, the platform's only ``.ipynb`` file."""
+
+    def test_nanopynq_accepts_an_ipynb_notebook(self):
+        manifest = parse_platform_manifest(yaml.safe_dump({**_nanopynq_manifest_data(), "notebook": _NOTEBOOK_REF}))
+        assert manifest.notebook == ArtifactRef(**_NOTEBOOK_REF)
+        assert top_level_file_refs(manifest) == [ArtifactRef(**_NOTEBOOK_REF)]
+
+    def test_nanopynq_accepts_simulation_and_notebook_together(self):
+        manifest = parse_platform_manifest(
+            yaml.safe_dump({**_nanopynq_manifest_data(), "simulation": _SIM_REF, "notebook": _NOTEBOOK_REF})
+        )
+        assert top_level_file_refs(manifest) == [ArtifactRef(**_SIM_REF), ArtifactRef(**_NOTEBOOK_REF)]
+
+    def test_notebook_is_optional(self):
+        manifest = parse_platform_manifest(yaml.safe_dump(_nanopynq_manifest_data()))
+        assert manifest.notebook is None
+
+    @pytest.mark.parametrize("data", [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _programmer_manifest_data])
+    def test_other_runtimes_refuse_it(self, data):
+        """``extra="ignore"`` would drop it silently, and the file would never be uploaded."""
+        with pytest.raises(ValidationError, match="notebook is not supported for runtime"):
+            parse_platform_manifest(yaml.safe_dump({**data(), "notebook": _NOTEBOOK_REF}))
+
+    @pytest.mark.parametrize("name", ["demo.py", "demo", "demo.ipynb.gz"])
+    def test_the_notebook_must_end_in_ipynb(self, name):
+        data = {**_nanopynq_manifest_data(), "notebook": {**_NOTEBOOK_REF, "file": name}}
+        with pytest.raises(ValidationError, match=r"must end in '\.ipynb'"):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_the_notebook_may_not_end_in_wasm(self):
+        data = {**_nanopynq_manifest_data(), "notebook": {**_NOTEBOOK_REF, "file": "demo.wasm"}}
+        with pytest.raises(ValidationError, match=re.escape("notebook 'demo.wasm' must not end in '.wasm'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_the_extension_is_compared_case_insensitively(self):
+        data = {**_nanopynq_manifest_data(), "notebook": {**_NOTEBOOK_REF, "file": "demo.IPYNB"}}
+        assert parse_platform_manifest(yaml.safe_dump(data)).notebook.file == "demo.IPYNB"
+
+    @pytest.mark.parametrize("name", ["demo.Ipynb", ".ipynb"])
+    @pytest.mark.parametrize("artifact", ["bitstream", "metadata"])
+    def test_no_other_file_may_end_in_ipynb(self, artifact, name):
+        """The frontend finds the notebook by its extension in the version's file list."""
+        data = _nanopynq_manifest_data()
+        data["artifacts"][artifact]["file"] = name
+        with pytest.raises(ValidationError, match=re.escape(f"{artifact} '{name}' must not end in '.ipynb'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_the_attestation_bundle_may_not_end_in_ipynb(self):
+        """The registry lists the bundle among the platform's files."""
+        bundle = {"bundle": "sig.ipynb", "transparency_log_url": "https://rekor.sigstore.dev"}
+        data = {**_nanopynq_manifest_data(), "notebook": _NOTEBOOK_REF, "attestation": bundle}
+        with pytest.raises(ValidationError, match=re.escape("attestation bundle 'sig.ipynb' must not end in '.ipynb'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_a_null_notebook_is_absent(self):
+        manifest = parse_platform_manifest(yaml.safe_dump({**_nanopynq_manifest_data(), "notebook": None}))
+        assert top_level_file_refs(manifest) == []
+
+    def test_the_notebook_is_an_artifact_ref(self):
+        data = {**_nanopynq_manifest_data(), "notebook": {**_NOTEBOOK_REF, "extra": 1}}
+        with pytest.raises(ValidationError, match="notebook"):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    @pytest.mark.parametrize("data", [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _programmer_manifest_data])
+    def test_a_published_manifest_of_another_runtime_loads_without_it(self, data):
+        """Clients and registries before the field ignored it on any runtime."""
+        manifest = parse_platform_manifest(yaml.safe_dump({**data(), "notebook": _NOTEBOOK_REF}), published=True)
+        assert top_level_file_refs(manifest) == []
+
+    @pytest.mark.parametrize("value", ["demo.ipynb", {"file": "demo.ipynb"}, {**_NOTEBOOK_REF, "sha256": "x"}, None])
+    def test_a_published_manifest_loads_without_a_notebook_that_is_not_an_artifact_ref(self, value):
+        content = yaml.safe_dump({**_nanopynq_manifest_data(), "notebook": value})
+        assert parse_platform_manifest(content, published=True).notebook is None
+
+    def test_a_published_manifest_skips_the_extension_checks(self):
+        data = {**_nanopynq_manifest_data(), "notebook": {**_NOTEBOOK_REF, "file": "demo.py"}}
+        data["artifacts"]["metadata"]["file"] = "demo.ipynb"
+        manifest = parse_platform_manifest(yaml.safe_dump(data), published=True)
+        assert manifest.notebook.file == "demo.py"
+        assert manifest.artifacts.metadata.file == "demo.ipynb"
+
+
 class TestDeviceFamilyForm:
     """#243: device_family has the form of a board ID, so generic-{device_family} is a valid board ID."""
 
