@@ -7,6 +7,7 @@ file formats that build tools / new-language SDKs author and parse:
     docs/contracts/schemas/design-index.schema.json
     docs/contracts/schemas/platform-manifest.schema.json
     docs/contracts/schemas/board-db.schema.json
+    docs/contracts/schemas/declarative-ui.schema.json
 
 These are NOT covered by docs/contracts/openapi.* (which describes the HTTP
 API). Schemas are generated from the Pydantic models so they cannot drift;
@@ -20,6 +21,7 @@ import os
 from pathlib import Path
 
 from fabricgate.models.board_db import BoardDbFile
+from fabricgate.models.declarative_ui import DeclarativeUi
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import _platform_manifest_adapter
 
@@ -28,7 +30,7 @@ DRAFT = "https://json-schema.org/draft/2020-12/schema"
 
 
 def build_schemas() -> dict[str, dict[str, object]]:
-    """Return {filename: json_schema_dict} for the three wire formats.
+    """Return {filename: json_schema_dict} for the wire formats.
 
     All schemas use by_alias=True so they reflect the wire field names
     (e.g. ``schema``) rather than the Python attribute names (``schema_``).
@@ -55,10 +57,21 @@ def build_schemas() -> dict[str, dict[str, object]]:
     board_db["title"] = "FabricGate Board DB"
     board_db["description"] = "Board DB file (fabricgate-boarddb/v1): board_id → device/platform metadata."
 
+    declarative_ui = DeclarativeUi.model_json_schema(by_alias=True)
+    declarative_ui["$schema"] = DRAFT
+    declarative_ui["$id"] = "urn:fabricgate:schema:declarative-ui:v1"
+    declarative_ui["title"] = "FabricGate Declarative UI"
+    declarative_ui["description"] = (
+        "Declarative UI document (fabricgate-ui/v1, a .fgui.json file): panels of widgets bound to a nanopynq"
+        " design's registers. Rules the schema cannot express (unique ids, min < max, the widget total, ...)"
+        " are in declarative-ui-schema.md."
+    )
+
     return {
         "design-index.schema.json": design_index,
         "platform-manifest.schema.json": platform_manifest,
         "board-db.schema.json": board_db,
+        "declarative-ui.schema.json": declarative_ui,
     }
 
 

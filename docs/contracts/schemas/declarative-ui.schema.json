@@ -1,0 +1,734 @@
+{
+  "$defs": {
+    "ButtonWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "button",
+          "title": "Type",
+          "type": "string"
+        },
+        "action": {
+          "default": "write",
+          "enum": [
+            "write",
+            "pulse"
+          ],
+          "title": "Action",
+          "type": "string"
+        },
+        "value": {
+          "default": 1,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Value",
+          "type": "integer"
+        },
+        "release_value": {
+          "default": 0,
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Release Value",
+          "type": "integer"
+        },
+        "pulse_ms": {
+          "default": 100,
+          "maximum": 5000,
+          "minimum": 10,
+          "title": "Pulse Ms",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type"
+      ],
+      "title": "ButtonWidget",
+      "type": "object"
+    },
+    "LedWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "led",
+          "title": "Type",
+          "type": "string"
+        },
+        "color": {
+          "default": "green",
+          "enum": [
+            "green",
+            "amber",
+            "red",
+            "blue"
+          ],
+          "title": "Color",
+          "type": "string"
+        },
+        "active_low": {
+          "default": false,
+          "title": "Active Low",
+          "type": "boolean"
+        },
+        "poll_ms": {
+          "anyOf": [
+            {
+              "maximum": 60000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poll Ms"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type"
+      ],
+      "title": "LedWidget",
+      "type": "object"
+    },
+    "NumberInputWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "scale": {
+          "default": 1.0,
+          "not": {
+            "const": 0
+          },
+          "title": "Scale",
+          "type": "number"
+        },
+        "offset": {
+          "default": 0.0,
+          "title": "Offset",
+          "type": "number"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 24,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "type": {
+          "const": "number_input",
+          "title": "Type",
+          "type": "string"
+        },
+        "min": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Min"
+        },
+        "max": {
+          "anyOf": [
+            {
+              "type": "number"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Max"
+        },
+        "radix": {
+          "default": "any",
+          "enum": [
+            "dec",
+            "hex",
+            "any"
+          ],
+          "title": "Radix",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type"
+      ],
+      "title": "NumberInputWidget",
+      "type": "object"
+    },
+    "NumericDisplayWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "scale": {
+          "default": 1.0,
+          "not": {
+            "const": 0
+          },
+          "title": "Scale",
+          "type": "number"
+        },
+        "offset": {
+          "default": 0.0,
+          "title": "Offset",
+          "type": "number"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 24,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "type": {
+          "const": "numeric_display",
+          "title": "Type",
+          "type": "string"
+        },
+        "format": {
+          "default": "dec",
+          "enum": [
+            "dec",
+            "hex",
+            "fixed"
+          ],
+          "title": "Format",
+          "type": "string"
+        },
+        "digits": {
+          "default": 0,
+          "maximum": 6,
+          "minimum": 0,
+          "title": "Digits",
+          "type": "integer"
+        },
+        "poll_ms": {
+          "anyOf": [
+            {
+              "maximum": 60000,
+              "minimum": 100,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Poll Ms"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type"
+      ],
+      "title": "NumericDisplayWidget",
+      "type": "object"
+    },
+    "SelectOption": {
+      "additionalProperties": false,
+      "properties": {
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "value": {
+          "maximum": 4294967295,
+          "minimum": 0,
+          "title": "Value",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "label",
+        "value"
+      ],
+      "title": "SelectOption",
+      "type": "object"
+    },
+    "SelectWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "select",
+          "title": "Type",
+          "type": "string"
+        },
+        "options": {
+          "items": {
+            "$ref": "#/$defs/SelectOption"
+          },
+          "maxItems": 32,
+          "minItems": 1,
+          "title": "Options",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type",
+        "options"
+      ],
+      "title": "SelectWidget",
+      "type": "object"
+    },
+    "SliderWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "scale": {
+          "default": 1.0,
+          "not": {
+            "const": 0
+          },
+          "title": "Scale",
+          "type": "number"
+        },
+        "offset": {
+          "default": 0.0,
+          "title": "Offset",
+          "type": "number"
+        },
+        "unit": {
+          "anyOf": [
+            {
+              "maxLength": 24,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Unit"
+        },
+        "type": {
+          "const": "slider",
+          "title": "Type",
+          "type": "string"
+        },
+        "min": {
+          "title": "Min",
+          "type": "number"
+        },
+        "max": {
+          "title": "Max",
+          "type": "number"
+        },
+        "step": {
+          "default": 1.0,
+          "exclusiveMinimum": 0,
+          "title": "Step",
+          "type": "number"
+        },
+        "live": {
+          "default": false,
+          "title": "Live",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type",
+        "min",
+        "max"
+      ],
+      "title": "SliderWidget",
+      "type": "object"
+    },
+    "ToggleWidget": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "maxLength": 80,
+          "minLength": 1,
+          "title": "Label",
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*(\\.[a-z][a-z0-9_]*)?$",
+          "title": "Target",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 200,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "type": {
+          "const": "toggle",
+          "title": "Type",
+          "type": "string"
+        },
+        "active_low": {
+          "default": false,
+          "title": "Active Low",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id",
+        "label",
+        "target",
+        "type"
+      ],
+      "title": "ToggleWidget",
+      "type": "object"
+    },
+    "UiPanel": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "pattern": "^[a-zA-Z0-9_-]{1,64}$",
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "maxLength": 120,
+          "minLength": 1,
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "anyOf": [
+            {
+              "maxLength": 500,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Description"
+        },
+        "widgets": {
+          "items": {
+            "discriminator": {
+              "mapping": {
+                "button": "#/$defs/ButtonWidget",
+                "led": "#/$defs/LedWidget",
+                "number_input": "#/$defs/NumberInputWidget",
+                "numeric_display": "#/$defs/NumericDisplayWidget",
+                "select": "#/$defs/SelectWidget",
+                "slider": "#/$defs/SliderWidget",
+                "toggle": "#/$defs/ToggleWidget"
+              },
+              "propertyName": "type"
+            },
+            "oneOf": [
+              {
+                "$ref": "#/$defs/NumericDisplayWidget"
+              },
+              {
+                "$ref": "#/$defs/LedWidget"
+              },
+              {
+                "$ref": "#/$defs/ToggleWidget"
+              },
+              {
+                "$ref": "#/$defs/SliderWidget"
+              },
+              {
+                "$ref": "#/$defs/NumberInputWidget"
+              },
+              {
+                "$ref": "#/$defs/SelectWidget"
+              },
+              {
+                "$ref": "#/$defs/ButtonWidget"
+              }
+            ]
+          },
+          "minItems": 1,
+          "title": "Widgets",
+          "type": "array"
+        }
+      },
+      "required": [
+        "id",
+        "title",
+        "widgets"
+      ],
+      "title": "UiPanel",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Declarative UI document (fabricgate-ui/v1, a .fgui.json file): panels of widgets bound to a nanopynq design's registers. Rules the schema cannot express (unique ids, min < max, the widget total, ...) are in declarative-ui-schema.md.",
+  "properties": {
+    "format": {
+      "const": "fabricgate-ui/v1",
+      "default": "fabricgate-ui/v1",
+      "title": "Format",
+      "type": "string"
+    },
+    "title": {
+      "anyOf": [
+        {
+          "maxLength": 120,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Title"
+    },
+    "description": {
+      "anyOf": [
+        {
+          "maxLength": 500,
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null,
+      "title": "Description"
+    },
+    "layout": {
+      "default": "stack",
+      "enum": [
+        "stack",
+        "grid"
+      ],
+      "title": "Layout",
+      "type": "string"
+    },
+    "panels": {
+      "items": {
+        "$ref": "#/$defs/UiPanel"
+      },
+      "maxItems": 32,
+      "minItems": 1,
+      "title": "Panels",
+      "type": "array"
+    }
+  },
+  "required": [
+    "panels"
+  ],
+  "title": "FabricGate Declarative UI",
+  "type": "object",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:fabricgate:schema:declarative-ui:v1"
+}

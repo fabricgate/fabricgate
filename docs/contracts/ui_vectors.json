@@ -1,0 +1,2275 @@
+{
+  "format": "fabricgate-ui/v1",
+  "description": "Conformance vectors for declarative UI documents. Each section is described in docs/specs/declarative-ui-schema.md §7.",
+  "schema_invalid": [
+    {
+      "name": "format is not fabricgate-ui/v1",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v2",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown top-level key",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          }
+        ],
+        "theme": "dark"
+      }
+    },
+    {
+      "name": "unknown widget key",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0", "color": "red"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "unknown widget type",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "chart", "id": "c", "label": "C", "target": "gpio.status"}]
+          }
+        ]
+      }
+    },
+    {"name": "no panels", "semantic": false, "document": {"format": "fabricgate-ui/v1", "panels": []}},
+    {
+      "name": "duplicate panel id",
+      "semantic": true,
+      "document": {
+        "panels": [
+          {
+            "id": "p",
+            "title": "A",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p",
+            "title": "B",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate widget id in a panel",
+      "semantic": true,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "numeric_display", "id": "led0", "label": "Led0", "target": "gpio.ctrl.mode"}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "scale is 0",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "numeric_display", "id": "n", "label": "N", "target": "gpio.status", "scale": 0}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "slider min equals max",
+      "semantic": true,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "slider", "id": "s", "label": "S", "target": "gpio.ctrl", "min": 10, "max": 10}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "poll_ms below 100",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "numeric_display", "id": "n", "label": "N", "target": "gpio.status", "poll_ms": 99}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "pulse_ms below 10",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "button", "id": "b", "label": "B", "target": "gpio.cmd", "action": "pulse", "pulse_ms": 9}
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "duplicate select option values",
+      "semantic": true,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {
+                "type": "select",
+                "id": "m",
+                "label": "M",
+                "target": "gpio.ctrl.mode",
+                "options": [{"label": "Mode 1", "value": 1}, {"label": "Mode 1", "value": 1}]
+              }
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "id with a space",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "toggle", "id": "led 0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "target with an uppercase letter",
+      "semantic": false,
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [{"type": "numeric_display", "id": "n", "label": "N", "target": "constructor.toString"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "more than 32 panels",
+      "semantic": false,
+      "document": {
+        "panels": [
+          {
+            "id": "p0",
+            "title": "P0",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p1",
+            "title": "P1",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p2",
+            "title": "P2",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p3",
+            "title": "P3",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p4",
+            "title": "P4",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p5",
+            "title": "P5",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p6",
+            "title": "P6",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p7",
+            "title": "P7",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p8",
+            "title": "P8",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p9",
+            "title": "P9",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p10",
+            "title": "P10",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p11",
+            "title": "P11",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p12",
+            "title": "P12",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p13",
+            "title": "P13",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p14",
+            "title": "P14",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p15",
+            "title": "P15",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p16",
+            "title": "P16",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p17",
+            "title": "P17",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p18",
+            "title": "P18",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p19",
+            "title": "P19",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p20",
+            "title": "P20",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p21",
+            "title": "P21",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p22",
+            "title": "P22",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p23",
+            "title": "P23",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p24",
+            "title": "P24",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p25",
+            "title": "P25",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p26",
+            "title": "P26",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p27",
+            "title": "P27",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p28",
+            "title": "P28",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p29",
+            "title": "P29",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p30",
+            "title": "P30",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p31",
+            "title": "P31",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          },
+          {
+            "id": "p32",
+            "title": "P32",
+            "widgets": [{"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}]
+          }
+        ]
+      }
+    },
+    {
+      "name": "more than 128 widgets in total",
+      "semantic": true,
+      "document": {
+        "panels": [
+          {
+            "id": "a",
+            "title": "A",
+            "widgets": [
+              {"type": "toggle", "id": "w0", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w1", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w2", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w3", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w4", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w5", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w6", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w7", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w8", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w9", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w10", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w11", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w12", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w13", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w14", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w15", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w16", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w17", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w18", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w19", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w20", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w21", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w22", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w23", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w24", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w25", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w26", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w27", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w28", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w29", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w30", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w31", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w32", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w33", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w34", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w35", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w36", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w37", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w38", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w39", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w40", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w41", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w42", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w43", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w44", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w45", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w46", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w47", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w48", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w49", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w50", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w51", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w52", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w53", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w54", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w55", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w56", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w57", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w58", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w59", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w60", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w61", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w62", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w63", "label": "Led0", "target": "gpio.ctrl.led0"}
+            ]
+          },
+          {
+            "id": "b",
+            "title": "B",
+            "widgets": [
+              {"type": "toggle", "id": "w0", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w1", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w2", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w3", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w4", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w5", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w6", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w7", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w8", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w9", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w10", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w11", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w12", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w13", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w14", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w15", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w16", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w17", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w18", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w19", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w20", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w21", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w22", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w23", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w24", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w25", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w26", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w27", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w28", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w29", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w30", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w31", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w32", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w33", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w34", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w35", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w36", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w37", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w38", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w39", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w40", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w41", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w42", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w43", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w44", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w45", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w46", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w47", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w48", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w49", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w50", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w51", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w52", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w53", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w54", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w55", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w56", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w57", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w58", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w59", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w60", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w61", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w62", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w63", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "toggle", "id": "w64", "label": "Led0", "target": "gpio.ctrl.led0"}
+            ]
+          }
+        ]
+      }
+    }
+  ],
+  "rounding": [
+    {"name": "round 2.5", "op": "round", "x": 2.5, "expected": 3},
+    {"name": "round 3.5", "op": "round", "x": 3.5, "expected": 4},
+    {"name": "round -2.5", "op": "round", "x": -2.5, "expected": -3},
+    {"name": "round -3.5", "op": "round", "x": -3.5, "expected": -4},
+    {"name": "round 0.49999999999999994", "op": "round", "x": 0.49999999999999994, "expected": 0},
+    {
+      "name": "to_raw 2.5 scale 1 offset 0 bitWidth 8",
+      "op": "to_raw",
+      "value": 2.5,
+      "scale": 1,
+      "offset": 0,
+      "bitWidth": 8,
+      "expected": 3
+    },
+    {
+      "name": "to_raw 0.7 scale 0.1 offset 0 bitWidth 8",
+      "op": "to_raw",
+      "value": 0.7,
+      "scale": 0.1,
+      "offset": 0,
+      "bitWidth": 8,
+      "expected": 7
+    },
+    {
+      "name": "to_raw 0 scale -0.5 offset 10 bitWidth 8",
+      "op": "to_raw",
+      "value": 0,
+      "scale": -0.5,
+      "offset": 10,
+      "bitWidth": 8,
+      "expected": 20
+    },
+    {
+      "name": "to_raw 4294967295 scale 1 offset 0 bitWidth 32",
+      "op": "to_raw",
+      "value": 4294967295,
+      "scale": 1,
+      "offset": 0,
+      "bitWidth": 32,
+      "expected": 4294967295
+    },
+    {
+      "name": "to_raw 4294967296 scale 1 offset 0 bitWidth 32",
+      "op": "to_raw",
+      "value": 4294967296,
+      "scale": 1,
+      "offset": 0,
+      "bitWidth": 32,
+      "expected": null
+    },
+    {
+      "name": "to_raw -1 scale 1 offset 0 bitWidth 8",
+      "op": "to_raw",
+      "value": -1,
+      "scale": 1,
+      "offset": 0,
+      "bitWidth": 8,
+      "expected": null
+    },
+    {
+      "name": "format dec raw 10 scale 0.5 offset 0 digits 0",
+      "op": "format",
+      "raw": 10,
+      "scale": 0.5,
+      "offset": 0,
+      "format": "dec",
+      "digits": 0,
+      "expected": "5"
+    },
+    {
+      "name": "format dec raw 5 scale 0.5 offset 0 digits 0",
+      "op": "format",
+      "raw": 5,
+      "scale": 0.5,
+      "offset": 0,
+      "format": "dec",
+      "digits": 0,
+      "expected": "3"
+    },
+    {
+      "name": "format dec raw 5 scale -0.5 offset 0 digits 0",
+      "op": "format",
+      "raw": 5,
+      "scale": -0.5,
+      "offset": 0,
+      "format": "dec",
+      "digits": 0,
+      "expected": "-3"
+    },
+    {
+      "name": "format dec raw 1 scale -0.4 offset 0 digits 0",
+      "op": "format",
+      "raw": 1,
+      "scale": -0.4,
+      "offset": 0,
+      "format": "dec",
+      "digits": 0,
+      "expected": "0"
+    },
+    {
+      "name": "format dec raw 4294967295 scale 1 offset 0 digits 0",
+      "op": "format",
+      "raw": 4294967295,
+      "scale": 1,
+      "offset": 0,
+      "format": "dec",
+      "digits": 0,
+      "expected": "4294967295"
+    },
+    {
+      "name": "format fixed raw 1234 scale 0.01 offset 0 digits 2",
+      "op": "format",
+      "raw": 1234,
+      "scale": 0.01,
+      "offset": 0,
+      "format": "fixed",
+      "digits": 2,
+      "expected": "12.34"
+    },
+    {
+      "name": "format fixed raw 5 scale 0.01 offset 0 digits 2",
+      "op": "format",
+      "raw": 5,
+      "scale": 0.01,
+      "offset": 0,
+      "format": "fixed",
+      "digits": 2,
+      "expected": "0.05"
+    },
+    {
+      "name": "format fixed raw 150 scale -0.01 offset 0 digits 2",
+      "op": "format",
+      "raw": 150,
+      "scale": -0.01,
+      "offset": 0,
+      "format": "fixed",
+      "digits": 2,
+      "expected": "-1.50"
+    },
+    {
+      "name": "format fixed raw 7 scale 0.1 offset 0 digits 1",
+      "op": "format",
+      "raw": 7,
+      "scale": 0.1,
+      "offset": 0,
+      "format": "fixed",
+      "digits": 1,
+      "expected": "0.7"
+    },
+    {
+      "name": "format hex raw 255 scale 1 offset 0 digits 0",
+      "op": "format",
+      "raw": 255,
+      "scale": 1,
+      "offset": 0,
+      "format": "hex",
+      "digits": 0,
+      "expected": "0xFF"
+    },
+    {
+      "name": "format hex raw 4294967295 scale 1 offset 0 digits 0",
+      "op": "format",
+      "raw": 4294967295,
+      "scale": 1,
+      "offset": 0,
+      "format": "hex",
+      "digits": 0,
+      "expected": "0xFFFFFFFF"
+    },
+    {
+      "name": "format hex raw 255 scale 2 offset 0 digits 0",
+      "op": "format",
+      "raw": 255,
+      "scale": 2,
+      "offset": 0,
+      "format": "hex",
+      "digits": 0,
+      "expected": "510"
+    },
+    {
+      "name": "format hex raw 255 scale 1 offset 1 digits 0",
+      "op": "format",
+      "raw": 255,
+      "scale": 1,
+      "offset": 1,
+      "format": "hex",
+      "digits": 0,
+      "expected": "256"
+    }
+  ],
+  "bounds": [
+    {
+      "name": "decimal scale snaps the upper bound",
+      "min": null,
+      "max": 0.7,
+      "scale": 0.1,
+      "offset": 0,
+      "bitWidth": 8,
+      "expected": {"rawMin": 0, "rawMax": 7}
+    },
+    {
+      "name": "decimal offset snaps the lower bound",
+      "min": 1.1,
+      "max": null,
+      "scale": 0.1,
+      "offset": 1.0,
+      "bitWidth": 8,
+      "expected": {"rawMin": 1, "rawMax": 255}
+    },
+    {
+      "name": "negative scale swaps the bounds",
+      "min": 0,
+      "max": 10,
+      "scale": -0.5,
+      "offset": 10,
+      "bitWidth": 8,
+      "expected": {"rawMin": 0, "rawMax": 20}
+    },
+    {
+      "name": "empty intersection with the target bits",
+      "min": 100,
+      "max": 200,
+      "scale": 1,
+      "offset": 0,
+      "bitWidth": 4,
+      "expected": null
+    },
+    {
+      "name": "no bounds cover the target bits",
+      "min": null,
+      "max": null,
+      "scale": 1,
+      "offset": 0,
+      "bitWidth": 32,
+      "expected": {"rawMin": 0, "rawMax": 4294967295}
+    }
+  ],
+  "plan": [
+    {
+      "name": "every widget type on register and field targets",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {
+                "type": "numeric_display",
+                "id": "temp",
+                "label": "Temp",
+                "target": "gpio.status",
+                "format": "fixed",
+                "digits": 1,
+                "scale": 0.1,
+                "unit": "C",
+                "poll_ms": 500
+              },
+              {"type": "led", "id": "ready", "label": "Ready", "target": "gpio.status.ready", "poll_ms": 250},
+              {"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"},
+              {"type": "slider", "id": "duty", "label": "Duty", "target": "gpio.ctrl", "min": 0, "max": 100},
+              {"type": "number_input", "id": "mode_in", "label": "Mode in", "target": "gpio.ctrl.mode"},
+              {
+                "type": "select",
+                "id": "mode",
+                "label": "Mode",
+                "target": "gpio.ctrl.mode",
+                "options": [
+                  {"label": "Mode 0", "value": 0},
+                  {"label": "Mode 1", "value": 1},
+                  {"label": "Mode 2", "value": 2},
+                  {"label": "Mode 3", "value": 3}
+                ]
+              },
+              {"type": "button", "id": "blink", "label": "Blink", "target": "gpio.ctrl.led0", "action": "pulse"}
+            ]
+          }
+        ],
+        "title": "Every widget",
+        "layout": "grid"
+      },
+      "expected": [
+        {
+          "panel": "main",
+          "id": "temp",
+          "status": "valid",
+          "address": 4,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 500,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "ready",
+          "status": "valid",
+          "address": 4,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": true,
+          "pollMs": 250,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "led0",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "duty",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 8,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": 0,
+          "rawMax": 100
+        },
+        {
+          "panel": "main",
+          "id": "mode_in",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 4,
+          "bitWidth": 2,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": 0,
+          "rawMax": 3
+        },
+        {
+          "panel": "main",
+          "id": "mode",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 4,
+          "bitWidth": 2,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "blink",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    },
+    {
+      "name": "a target that does not resolve is invalid and the others stay valid",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "numeric_display", "id": "no_register", "label": "No register", "target": "gpio.nosuch"},
+              {"type": "numeric_display", "id": "no_ip", "label": "No ip", "target": "nosuch.ctrl"},
+              {"type": "numeric_display", "id": "no_field", "label": "No field", "target": "gpio.ctrl.nosuch"},
+              {"type": "toggle", "id": "led0", "label": "Led0", "target": "gpio.ctrl.led0"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "no_register", "status": "invalid", "reason": "unknown_target"},
+        {"panel": "main", "id": "no_ip", "status": "invalid", "reason": "unknown_target"},
+        {"panel": "main", "id": "no_field", "status": "invalid", "reason": "unknown_target"},
+        {
+          "panel": "main",
+          "id": "led0",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    },
+    {
+      "name": "inherited property names do not resolve",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "numeric_display", "id": "ip", "label": "Ip", "target": "constructor.constructor"},
+              {"type": "numeric_display", "id": "register", "label": "Register", "target": "gpio.constructor"},
+              {"type": "numeric_display", "id": "field", "label": "Field", "target": "gpio.ctrl.constructor"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "ip", "status": "invalid", "reason": "unknown_target"},
+        {"panel": "main", "id": "register", "status": "invalid", "reason": "unknown_target"},
+        {"panel": "main", "id": "field", "status": "invalid", "reason": "unknown_target"}
+      ]
+    },
+    {
+      "name": "read-only widgets on a write-only register",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "numeric_display", "id": "cmd", "label": "Cmd", "target": "gpio.cmd", "poll_ms": 250},
+              {"type": "led", "id": "start", "label": "Start", "target": "gpio.cmd.start"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "cmd", "status": "invalid", "reason": "not_readable"},
+        {"panel": "main", "id": "start", "status": "invalid", "reason": "not_readable"}
+      ]
+    },
+    {
+      "name": "writing widgets on a read-only register",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "toggle", "id": "ready", "label": "Ready", "target": "gpio.status.ready"},
+              {"type": "slider", "id": "level", "label": "Level", "target": "gpio.status", "min": 0, "max": 10},
+              {"type": "number_input", "id": "value", "label": "Value", "target": "gpio.status"},
+              {
+                "type": "select",
+                "id": "choice",
+                "label": "Choice",
+                "target": "gpio.status",
+                "options": [{"label": "Mode 0", "value": 0}]
+              },
+              {"type": "button", "id": "poke", "label": "Poke", "target": "gpio.status.ready"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "ready", "status": "invalid", "reason": "not_writable"},
+        {"panel": "main", "id": "level", "status": "invalid", "reason": "not_writable"},
+        {"panel": "main", "id": "value", "status": "invalid", "reason": "not_writable"},
+        {"panel": "main", "id": "choice", "status": "invalid", "reason": "not_writable"},
+        {"panel": "main", "id": "poke", "status": "invalid", "reason": "not_writable"}
+      ]
+    },
+    {
+      "name": "a write-only register is written whole and never read",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "toggle", "id": "arm", "label": "Arm", "target": "gpio.arm"},
+              {"type": "slider", "id": "count", "label": "Count", "target": "gpio.cmd", "min": 0, "max": 1000},
+              {"type": "number_input", "id": "word", "label": "Word", "target": "gpio.cmd"},
+              {
+                "type": "select",
+                "id": "op",
+                "label": "Op",
+                "target": "gpio.cmd",
+                "options": [
+                  {"label": "Mode 0", "value": 0},
+                  {"label": "Mode 1", "value": 1},
+                  {"label": "Mode 2", "value": 2},
+                  {"label": "Mode 3", "value": 3}
+                ]
+              }
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {
+          "panel": "main",
+          "id": "arm",
+          "status": "valid",
+          "address": 12,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "count",
+          "status": "valid",
+          "address": 8,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": 0,
+          "rawMax": 1000
+        },
+        {
+          "panel": "main",
+          "id": "word",
+          "status": "valid",
+          "address": 8,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": 0,
+          "rawMax": 4294967295
+        },
+        {
+          "panel": "main",
+          "id": "op",
+          "status": "valid",
+          "address": 8,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    },
+    {
+      "name": "a field of a write-only register takes only a button write",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "button", "id": "start", "label": "Start", "target": "gpio.cmd.start"},
+              {"type": "toggle", "id": "run", "label": "Run", "target": "gpio.cmd.start"},
+              {"type": "button", "id": "kick", "label": "Kick", "target": "gpio.cmd.start", "action": "pulse"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {
+          "panel": "main",
+          "id": "start",
+          "status": "valid",
+          "address": 8,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "wo_whole",
+          "rawMin": null,
+          "rawMax": null
+        },
+        {"panel": "main", "id": "run", "status": "invalid", "reason": "wo_field"},
+        {"panel": "main", "id": "kick", "status": "invalid", "reason": "wo_field"}
+      ]
+    },
+    {
+      "name": "a register with read_effect is not read automatically",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "numeric_display", "id": "fifo", "label": "Fifo", "target": "gpio.fifo", "poll_ms": 250}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {
+          "panel": "main",
+          "id": "fifo",
+          "status": "valid",
+          "address": 16,
+          "bitOffset": 0,
+          "bitWidth": 16,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    },
+    {
+      "name": "a read_effect register is written whole, not by field",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "toggle", "id": "clear", "label": "Clear", "target": "gpio.irq.clear"},
+              {"type": "button", "id": "ack", "label": "Ack", "target": "gpio.irq"},
+              {"type": "number_input", "id": "mask", "label": "Mask", "target": "gpio.irq"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "clear", "status": "invalid", "reason": "read_effect_field"},
+        {
+          "panel": "main",
+          "id": "ack",
+          "status": "valid",
+          "address": 20,
+          "bitOffset": 0,
+          "bitWidth": 8,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "mask",
+          "status": "valid",
+          "address": 20,
+          "bitOffset": 0,
+          "bitWidth": 8,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": 0,
+          "rawMax": 255
+        }
+      ]
+    },
+    {
+      "name": "a toggle needs a one-bit target",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "toggle", "id": "whole", "label": "Whole", "target": "gpio.ctrl"},
+              {"type": "toggle", "id": "two_bits", "label": "Two bits", "target": "gpio.ctrl.mode"},
+              {"type": "toggle", "id": "one_bit", "label": "One bit", "target": "gpio.ctrl.led0"}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "whole", "status": "invalid", "reason": "bit_width"},
+        {"panel": "main", "id": "two_bits", "status": "invalid", "reason": "bit_width"},
+        {
+          "panel": "main",
+          "id": "one_bit",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 1,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    },
+    {
+      "name": "written values must fit the target bits",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {
+                "type": "select",
+                "id": "too_big",
+                "label": "Too big",
+                "target": "gpio.ctrl.mode",
+                "options": [
+                  {"label": "Mode 0", "value": 0},
+                  {"label": "Mode 1", "value": 1},
+                  {"label": "Mode 2", "value": 2},
+                  {"label": "Four", "value": 4}
+                ]
+              },
+              {"type": "button", "id": "value", "label": "Value", "target": "gpio.ctrl.mode", "value": 4},
+              {
+                "type": "button",
+                "id": "release",
+                "label": "Release",
+                "target": "gpio.ctrl.mode",
+                "action": "pulse",
+                "value": 3,
+                "release_value": 4
+              },
+              {
+                "type": "select",
+                "id": "fits",
+                "label": "Fits",
+                "target": "gpio.ctrl.mode",
+                "options": [
+                  {"label": "Mode 0", "value": 0},
+                  {"label": "Mode 1", "value": 1},
+                  {"label": "Mode 2", "value": 2},
+                  {"label": "Mode 3", "value": 3}
+                ]
+              },
+              {"type": "button", "id": "max", "label": "Max", "target": "gpio.ctrl.mode", "value": 3}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "too_big", "status": "invalid", "reason": "value_range"},
+        {"panel": "main", "id": "value", "status": "invalid", "reason": "value_range"},
+        {"panel": "main", "id": "release", "status": "invalid", "reason": "value_range"},
+        {
+          "panel": "main",
+          "id": "fits",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 4,
+          "bitWidth": 2,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "main",
+          "id": "max",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 4,
+          "bitWidth": 2,
+          "autoRead": false,
+          "pollMs": null,
+          "writeMode": "rmw",
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    },
+    {
+      "name": "slider and number_input bounds in raw units",
+      "ips": {
+        "gpio": {
+          "registers": {
+            "ctrl": {
+              "address": 0,
+              "access": "rw",
+              "width": 8,
+              "fields": {"led0": {"bit_offset": 0, "bit_width": 1}, "mode": {"bit_offset": 4, "bit_width": 2}}
+            },
+            "status": {
+              "address": 4,
+              "access": "ro",
+              "width": 32,
+              "fields": {"ready": {"bit_offset": 0, "bit_width": 1}}
+            },
+            "cmd": {"address": 8, "access": "wo", "width": 32, "fields": {"start": {"bit_offset": 0, "bit_width": 1}}},
+            "arm": {"address": 12, "access": "wo", "width": 1},
+            "fifo": {"address": 16, "access": "ro", "width": 16, "read_effect": true},
+            "irq": {
+              "address": 20,
+              "access": "rw",
+              "width": 8,
+              "read_effect": true,
+              "fields": {"clear": {"bit_offset": 0, "bit_width": 1}}
+            }
+          }
+        }
+      },
+      "document": {
+        "format": "fabricgate-ui/v1",
+        "panels": [
+          {
+            "id": "main",
+            "title": "Main",
+            "widgets": [
+              {"type": "slider", "id": "empty", "label": "Empty", "target": "gpio.ctrl.mode", "min": 100, "max": 200},
+              {
+                "type": "slider",
+                "id": "tenths",
+                "label": "Tenths",
+                "target": "gpio.ctrl",
+                "min": 0,
+                "max": 0.7,
+                "scale": 0.1,
+                "step": 0.1
+              },
+              {
+                "type": "number_input",
+                "id": "inverted",
+                "label": "Inverted",
+                "target": "gpio.ctrl",
+                "min": 0,
+                "max": 10,
+                "scale": -0.5,
+                "offset": 10
+              }
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "main", "id": "empty", "status": "invalid", "reason": "empty_range"},
+        {
+          "panel": "main",
+          "id": "tenths",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 8,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": 0,
+          "rawMax": 7
+        },
+        {
+          "panel": "main",
+          "id": "inverted",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 8,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": "whole",
+          "rawMin": 0,
+          "rawMax": 20
+        }
+      ]
+    },
+    {
+      "name": "the poll budget counts 32 distinct addresses in document order",
+      "ips": {
+        "regs": {
+          "registers": {
+            "r00": {"address": 0, "access": "ro", "width": 32},
+            "r01": {"address": 4, "access": "ro", "width": 32},
+            "r02": {"address": 8, "access": "ro", "width": 32},
+            "r03": {"address": 12, "access": "ro", "width": 32},
+            "r04": {"address": 16, "access": "ro", "width": 32},
+            "r05": {"address": 20, "access": "ro", "width": 32},
+            "r06": {"address": 24, "access": "ro", "width": 32},
+            "r07": {"address": 28, "access": "ro", "width": 32},
+            "r08": {"address": 32, "access": "ro", "width": 32},
+            "r09": {"address": 36, "access": "ro", "width": 32},
+            "r10": {"address": 40, "access": "ro", "width": 32},
+            "r11": {"address": 44, "access": "ro", "width": 32},
+            "r12": {"address": 48, "access": "ro", "width": 32},
+            "r13": {"address": 52, "access": "ro", "width": 32},
+            "r14": {"address": 56, "access": "ro", "width": 32},
+            "r15": {"address": 60, "access": "ro", "width": 32},
+            "r16": {"address": 64, "access": "ro", "width": 32},
+            "r17": {"address": 68, "access": "ro", "width": 32},
+            "r18": {"address": 72, "access": "ro", "width": 32},
+            "r19": {"address": 76, "access": "ro", "width": 32},
+            "r20": {"address": 80, "access": "ro", "width": 32},
+            "r21": {"address": 84, "access": "ro", "width": 32},
+            "r22": {"address": 88, "access": "ro", "width": 32},
+            "r23": {"address": 92, "access": "ro", "width": 32},
+            "r24": {"address": 96, "access": "ro", "width": 32},
+            "r25": {"address": 100, "access": "ro", "width": 32},
+            "r26": {"address": 104, "access": "ro", "width": 32},
+            "r27": {"address": 108, "access": "ro", "width": 32},
+            "r28": {"address": 112, "access": "ro", "width": 32},
+            "r29": {"address": 116, "access": "ro", "width": 32},
+            "r30": {"address": 120, "access": "ro", "width": 32},
+            "r31": {"address": 124, "access": "ro", "width": 32},
+            "r32": {"address": 128, "access": "ro", "width": 32}
+          }
+        }
+      },
+      "document": {
+        "panels": [
+          {
+            "id": "a",
+            "title": "A",
+            "widgets": [
+              {"type": "numeric_display", "id": "missing", "label": "Missing", "target": "regs.nosuch", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d00", "label": "D00", "target": "regs.r00", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d01", "label": "D01", "target": "regs.r01", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d02", "label": "D02", "target": "regs.r02", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d03", "label": "D03", "target": "regs.r03", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d04", "label": "D04", "target": "regs.r04", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d05", "label": "D05", "target": "regs.r05", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d06", "label": "D06", "target": "regs.r06", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d07", "label": "D07", "target": "regs.r07", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d08", "label": "D08", "target": "regs.r08", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d09", "label": "D09", "target": "regs.r09", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d10", "label": "D10", "target": "regs.r10", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d11", "label": "D11", "target": "regs.r11", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d12", "label": "D12", "target": "regs.r12", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d13", "label": "D13", "target": "regs.r13", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d14", "label": "D14", "target": "regs.r14", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d15", "label": "D15", "target": "regs.r15", "poll_ms": 1000}
+            ]
+          },
+          {
+            "id": "b",
+            "title": "B",
+            "widgets": [
+              {"type": "numeric_display", "id": "d16", "label": "D16", "target": "regs.r16", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d17", "label": "D17", "target": "regs.r17", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d18", "label": "D18", "target": "regs.r18", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d19", "label": "D19", "target": "regs.r19", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d20", "label": "D20", "target": "regs.r20", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d21", "label": "D21", "target": "regs.r21", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d22", "label": "D22", "target": "regs.r22", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d23", "label": "D23", "target": "regs.r23", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d24", "label": "D24", "target": "regs.r24", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d25", "label": "D25", "target": "regs.r25", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d26", "label": "D26", "target": "regs.r26", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d27", "label": "D27", "target": "regs.r27", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d28", "label": "D28", "target": "regs.r28", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d29", "label": "D29", "target": "regs.r29", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d30", "label": "D30", "target": "regs.r30", "poll_ms": 1000},
+              {"type": "numeric_display", "id": "d31", "label": "D31", "target": "regs.r31", "poll_ms": 1000},
+              {"type": "led", "id": "same_address", "label": "Same address", "target": "regs.r00", "poll_ms": 250},
+              {"type": "numeric_display", "id": "d32", "label": "D32", "target": "regs.r32", "poll_ms": 1000},
+              {"type": "led", "id": "over_budget", "label": "Over budget", "target": "regs.r32", "poll_ms": 250}
+            ]
+          }
+        ]
+      },
+      "expected": [
+        {"panel": "a", "id": "missing", "status": "invalid", "reason": "unknown_target"},
+        {
+          "panel": "a",
+          "id": "d00",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d01",
+          "status": "valid",
+          "address": 4,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d02",
+          "status": "valid",
+          "address": 8,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d03",
+          "status": "valid",
+          "address": 12,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d04",
+          "status": "valid",
+          "address": 16,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d05",
+          "status": "valid",
+          "address": 20,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d06",
+          "status": "valid",
+          "address": 24,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d07",
+          "status": "valid",
+          "address": 28,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d08",
+          "status": "valid",
+          "address": 32,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d09",
+          "status": "valid",
+          "address": 36,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d10",
+          "status": "valid",
+          "address": 40,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d11",
+          "status": "valid",
+          "address": 44,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d12",
+          "status": "valid",
+          "address": 48,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d13",
+          "status": "valid",
+          "address": 52,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d14",
+          "status": "valid",
+          "address": 56,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "a",
+          "id": "d15",
+          "status": "valid",
+          "address": 60,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d16",
+          "status": "valid",
+          "address": 64,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d17",
+          "status": "valid",
+          "address": 68,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d18",
+          "status": "valid",
+          "address": 72,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d19",
+          "status": "valid",
+          "address": 76,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d20",
+          "status": "valid",
+          "address": 80,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d21",
+          "status": "valid",
+          "address": 84,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d22",
+          "status": "valid",
+          "address": 88,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d23",
+          "status": "valid",
+          "address": 92,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d24",
+          "status": "valid",
+          "address": 96,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d25",
+          "status": "valid",
+          "address": 100,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d26",
+          "status": "valid",
+          "address": 104,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d27",
+          "status": "valid",
+          "address": 108,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d28",
+          "status": "valid",
+          "address": 112,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d29",
+          "status": "valid",
+          "address": 116,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d30",
+          "status": "valid",
+          "address": 120,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d31",
+          "status": "valid",
+          "address": 124,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 1000,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "same_address",
+          "status": "valid",
+          "address": 0,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": 250,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "d32",
+          "status": "valid",
+          "address": 128,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        },
+        {
+          "panel": "b",
+          "id": "over_budget",
+          "status": "valid",
+          "address": 128,
+          "bitOffset": 0,
+          "bitWidth": 32,
+          "autoRead": true,
+          "pollMs": null,
+          "writeMode": null,
+          "rawMin": null,
+          "rawMax": null
+        }
+      ]
+    }
+  ]
+}

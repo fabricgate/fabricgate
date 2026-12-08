@@ -393,7 +393,7 @@
       "type": "object"
     },
     "NanopynqManifest": {
-      "description": "Platform Manifest — nanopynq runtime (Phase 3).\n\n``simulation`` is an optional WebAssembly build of the design (``.wasm``) for a simulator in the\nbrowser, which finds it by that extension; no other file of the platform may end in ``.wasm``\n(platform-manifest-schema.md §5.2).\n\n``notebook`` is an optional Jupyter notebook (``.ipynb``) published with the design for trying it\nin the browser, which finds it by that extension; no other file of the platform may end in\n``.ipynb`` (platform-manifest-schema.md §5.2).",
+      "description": "Platform Manifest — nanopynq runtime (Phase 3).\n\n``simulation`` is an optional WebAssembly build of the design (``.wasm``) for a simulator in the\nbrowser, which finds it by that extension; no other file of the platform may end in ``.wasm``\n(platform-manifest-schema.md §5.2).\n\n``notebook`` is an optional Jupyter notebook (``.ipynb``) published with the design for trying it\nin the browser, which finds it by that extension; no other file of the platform may end in\n``.ipynb`` (platform-manifest-schema.md §5.2).\n\n``ui`` is an optional declarative UI document (``.fgui.json``, declarative-ui-schema.md) that a\nclient renders as panels of widgets bound to the design's registers; no other file of the platform\nmay end in ``.fgui.json`` (platform-manifest-schema.md §5.2).",
       "properties": {
         "schema": {
           "default": "fabricgate-platform/v1",
@@ -445,6 +445,17 @@
           "default": null
         },
         "notebook": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ArtifactRef"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "ui": {
           "anyOf": [
             {
               "$ref": "#/$defs/ArtifactRef"
