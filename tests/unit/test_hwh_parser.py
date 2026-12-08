@@ -1306,6 +1306,90 @@ class TestBuildNpq:
         assert "demo.ipynb" in result.output
         assert not (tmp_path / "base").exists()
 
+    def test_ui_is_published_with_the_platform(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        ui = tmp_path / "elsewhere" / "panel.fgui.json"
+        ui.parent.mkdir()
+        ui.write_bytes(
+            b'{"format":"fabricgate-ui/v1","panels":[{"id":"p","title":"P",'
+            b'"widgets":[{"id":"w","type":"toggle","label":"Run","target":"ip.ctrl"}]}]}'
+        )
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(ui))
+        assert result.exit_code == 0, result.output
+
+        platform_dir = tmp_path / "base" / "tangnano9k" / "nanopynq"
+        assert (platform_dir / "panel.fgui.json").read_bytes() == ui.read_bytes()
+        manifest = yaml.safe_load((platform_dir / "manifest.yaml").read_text())
+        assert manifest["ui"]["file"] == "panel.fgui.json"
+        assert "ui" not in manifest["artifacts"]
+
+        index, _ = load_design_index(tmp_path / "base")
+        files = collect_artifacts(tmp_path / "base", index)
+        assert "platform:tangnano9k/nanopynq:artifact:panel.fgui.json" in files
+        pushed = yaml.safe_load(files["platform:tangnano9k/nanopynq:manifest"])
+        assert pushed["ui"]["sha256"] == hashlib.sha256(ui.read_bytes()).hexdigest()
+
+    def test_ui_rejects_invalid_schema(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        ui = tmp_path / "gowin" / "bad.fgui.json"
+        ui.write_bytes(b'{"format":"fabricgate-ui/v99","panels":[]}')
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(ui))
+        assert result.exit_code == 3, result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_ui_rejects_oversized_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        ui = tmp_path / "gowin" / "big.fgui.json"
+        ui.write_bytes(b" " * (256 * 1024 + 1))
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(ui))
+        assert result.exit_code == 3, result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_ui_must_be_a_fgui_json_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        other = tmp_path / "gowin" / "panel.json"
+        other.write_bytes(
+            b'{"format":"fabricgate-ui/v1","panels":[{"id":"p","title":"P",'
+            b'"widgets":[{"id":"w","type":"toggle","label":"Run","target":"ip.ctrl"}]}]}'
+        )
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(other))
+        assert result.exit_code == 3, result.output
+        assert "ends in '.fgui.json'" in result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_ui_needs_npq(self, tmp_path: Path) -> None:
+        ui = tmp_path / "panel.fgui.json"
+        ui.write_bytes(b"{}")
+        result = CliRunner().invoke(build_cmd, [str(tmp_path), "--ui", str(ui)])
+        assert result.exit_code == 2, result.output
+        assert "--ui needs --npq" in result.output
+
+    def test_ui_symlink_is_rejected(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        target = tmp_path / "real.fgui.json"
+        target.write_bytes(
+            b'{"format":"fabricgate-ui/v1","panels":[{"id":"p","title":"P",'
+            b'"widgets":[{"id":"w","type":"toggle","label":"Run","target":"ip.ctrl"}]}]}'
+        )
+        link = tmp_path / "panel.fgui.json"
+        link.symlink_to(target)
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(link))
+        assert result.exit_code == 3, result.output
+        assert not (tmp_path / "base").exists()
+
+    def test_ui_dry_run_writes_nothing(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        ui = tmp_path / "elsewhere" / "panel.fgui.json"
+        ui.parent.mkdir()
+        ui.write_bytes(
+            b'{"format":"fabricgate-ui/v1","panels":[{"id":"p","title":"P",'
+            b'"widgets":[{"id":"w","type":"toggle","label":"Run","target":"ip.ctrl"}]}]}'
+        )
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(ui), "--dry-run")
+        assert result.exit_code == 0, result.output
+        assert "panel.fgui.json" in result.output
+        assert not (tmp_path / "base").exists()
+
     @pytest.mark.parametrize(
         ("board", "expected_family"),
         [

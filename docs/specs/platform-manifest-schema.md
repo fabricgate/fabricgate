@@ -603,6 +603,11 @@ notebook:                       # top level, beside artifacts
   file: <filename>.ipynb
   sha256: <64-hex>
 
+# Optional: Declarative UI definition (fabricgate-ui/v1) for browser/Jupyter panels (§5.2)
+ui:                             # top level, beside artifacts
+  file: <filename>.fgui.json
+  sha256: <64-hex>
+
 # Optional (common fields)
 design_portability: <string>
 interfaces: [ ... ]
@@ -631,7 +636,7 @@ interfaces: [ ... ]
   - FabricGate does not interpret the module. The functions it exports are agreed between the module and the
     simulator that loads it.
   - Its file name ends in `.wasm` (case-insensitive), and no other file of the platform (`artifacts.bitstream`,
-    `artifacts.metadata`, `attestation.bundle`, `notebook`) may end in `.wasm`: a simulator finds the module by that
+    `artifacts.metadata`, `attestation.bundle`, `notebook`, `ui`) may end in `.wasm`: a simulator finds the module by that
     extension in the version's file list.
   - Only `nanopynq` defines `simulation`. `fabricgate push` rejects it in a manifest of another runtime.
   - Push uploads it and pull downloads it as it does an artifact. After publishing a manifest with `simulation`,
@@ -641,10 +646,21 @@ interfaces: [ ... ]
   - FabricGate does not interpret the notebook at publish time (no size cap at publish time either; a browser loader
     may apply its own limits).
   - Its file name ends in `.ipynb` (case-insensitive), and no other file of the platform (`artifacts.bitstream`,
-    `artifacts.metadata`, `attestation.bundle`, `simulation`) may end in `.ipynb`: a client finds the notebook by that
+    `artifacts.metadata`, `attestation.bundle`, `simulation`, `ui`) may end in `.ipynb`: a client finds the notebook by that
     extension in the version's file list.
   - Only `nanopynq` defines `notebook`. `fabricgate push` rejects it in a manifest of another runtime.
   - Push uploads it and pull downloads it as it does an artifact. After publishing a manifest with `notebook`,
+    push reads the version back and fails when the registry did not store the file (cli-specification.md §3.2).
+- `ui` (optional) is a declarative UI definition (`fabricgate-ui/v1`, `.fgui.json`; see `declarative-ui-schema.md`)
+  published with the design for browser and Jupyter control panels. It is a top-level file reference (§8): it sits
+  beside `artifacts`, not inside it, so clients that predate it ignore it.
+  - The registry server does not interpret the file at publish time; `fabricgate build --ui` validates the file locally
+    against `fabricgate-ui/v1` (including the 256 KiB size limit).
+  - Its file name ends in `.fgui.json` (lowercase), and no other file of the platform (`artifacts.bitstream`,
+    `artifacts.metadata`, `attestation.bundle`, `simulation`, `notebook`) may end in `.fgui.json` (case-insensitive):
+    a client finds the UI definition by that extension in the version's file list.
+  - Only `nanopynq` defines `ui`. `fabricgate push` rejects it in a manifest of another runtime.
+  - Push uploads it and pull downloads it as it does an artifact. After publishing a manifest with `ui`,
     push reads the version back and fails when the registry did not store the file (cli-specification.md §3.2).
 
 ### 5.3 Example
@@ -773,9 +789,11 @@ tool_requirements:
 | `artifacts.bitstream.file` の拡張子が runtime の既知拡張子 allowlist 外（§2.9, ADR-011） | Warning |
 | `attestation.bundle` present → `attestation.transparency_log_url` must be non-empty | Error |
 | `simulation` is set for a runtime other than `nanopynq` (§5.2) | Error (a published manifest is read without it) |
-| `simulation.file` does not end in `.wasm`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `notebook`) does (§5.2) | Error (not checked for a published manifest) |
+| `simulation.file` does not end in `.wasm`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `notebook`, `ui`) does (§5.2) | Error (not checked for a published manifest) |
 | `notebook` is set for a runtime other than `nanopynq` (§5.2) | Error (a published manifest is read without it) |
-| `notebook.file` does not end in `.ipynb`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `simulation`) does (§5.2) | Error (not checked for a published manifest) |
+| `notebook.file` does not end in `.ipynb`, or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `simulation`, `ui`) does (§5.2) | Error (not checked for a published manifest) |
+| `ui` is set for a runtime other than `nanopynq` (§5.2) | Error (a published manifest is read without it) |
+| `ui.file` does not end in `.fgui.json` (lowercase), or another file of a `nanopynq` platform (`artifacts.*`, `attestation.bundle`, `simulation`, `notebook`) ends in `.fgui.json` (case-insensitive) (§5.2) | Error (not checked for a published manifest) |
 
 ## 7.5 `attestation` (optional)
 
@@ -820,8 +838,8 @@ The common envelope (`schema`, `runtime`, `device`, `design_ref`, `artifacts.bit
 ### 8.1 Top-level file references
 
 A file that goes with a design but is not one of a runtime's artifacts is added as a top-level field of the
-manifest, one `ArtifactRef` (`file`, `sha256`) per field, beside `artifacts`. So far these are `simulation` and
-`notebook` (`nanopynq`, §5.2).
+manifest, one `ArtifactRef` (`file`, `sha256`) per field, beside `artifacts`. So far these are `simulation`,
+`notebook`, and `ui` (`nanopynq`, §5.2).
 
 - Each runtime's `artifacts` rejects unknown keys, so a new entry there would make older clients reject every
   manifest that uses it. The top level ignores unknown fields: an older client reads such a manifest, and pulls and

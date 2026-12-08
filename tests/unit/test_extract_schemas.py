@@ -10,12 +10,13 @@ from scripts.extract_schemas import build_schemas
 DRAFT = "https://json-schema.org/draft/2020-12/schema"
 
 
-def test_build_schemas_returns_three_contracts() -> None:
+def test_build_schemas_returns_four_contracts() -> None:
     schemas = build_schemas()
     assert set(schemas) == {
         "design-index.schema.json",
         "platform-manifest.schema.json",
         "board-db.schema.json",
+        "declarative-ui.schema.json",
     }
 
 

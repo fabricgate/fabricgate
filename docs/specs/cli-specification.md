@@ -363,7 +363,7 @@ HWH ファイル（nanopynq では `.npq` ファイル）から Platform Manifes
 
 ```
 fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <tag,...>]
-                     [--hwh <path> | --npq <path> [--simulation <path>] [--notebook <path>]] [--output <dir>] [--dry-run]
+                     [--hwh <path> | --npq <path> [--simulation <path>] [--notebook <path>] [--ui <path>]] [--output <dir>] [--dry-run]
 ```
 
 **Arguments:**
@@ -380,6 +380,7 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
 | `--npq <path>` | nanopynq のプラットフォームを、指定した `.npq` ファイルから作る（HWH は読まず、ディレクトリの検索もしない）。下記「nanopynq（`--npq`）」。`--hwh` と同時には使えない |
 | `--simulation <path>` | `--npq` と一緒に使う。デザインのシミュレーション（`.wasm`。`nanopynq build --sim` が作る）をプラットフォームに添える。下記「nanopynq（`--npq`）」。`--npq` なしでは exit 2 |
 | `--notebook <path>` | `--npq` と一緒に使う。Jupyter ノートブック（`.ipynb`）をプラットフォームに添える。下記「nanopynq（`--npq`）」。`--npq` なしでは exit 2 |
+| `--ui <path>` | `--npq` と一緒に使う。宣言的 UI 定義（`fabricgate-ui/v1`、`.fgui.json`、256 KiB 以下）をローカル検証してプラットフォームに添える。`--npq` なしでは exit 2 |
 | `--output <dir>` | 出力先ディレクトリ（デフォルト: カレントディレクトリに `<design_slug>/`） |
 | `--dry-run` | ファイルを書き出さずに生成内容をプレビューする |
 

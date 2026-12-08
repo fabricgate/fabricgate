@@ -19,6 +19,7 @@ from fabricgate.client.publisher import MAX_NPQ_BYTES, PublishError, check_npq
 from fabricgate.client.validator import contained_file_problem, is_single_filename, sha256_hex
 from fabricgate.models.board_db import BoardDb
 from fabricgate.models.common import DesignName, SemVer
+from fabricgate.models.declarative_ui import MAX_UI_BYTES, parse_declarative_ui_bytes
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import Interface, parse_platform_manifest
 from fabricgate.sdk.hwh_parser import HwhInfo, HwhParseError, ParsedInterface, find_hwh_files, parse_hwh
@@ -114,6 +115,7 @@ def _make_manifest_stub(
     npq_file: str | None = None,
     simulation_file: str | None = None,
     notebook_file: str | None = None,
+    ui_file: str | None = None,
 ) -> str:
     """Return a YAML string for a platform manifest stub.
 
@@ -139,6 +141,9 @@ def _make_manifest_stub(
     if notebook_file is not None:
         # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
         data["notebook"] = {"file": notebook_file, "sha256": placeholder}
+    if ui_file is not None:
+        # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
+        data["ui"] = {"file": ui_file, "sha256": placeholder}
     if device_family:
         data["device_family"] = device_family
     if design_portability:
@@ -240,6 +245,13 @@ def _render_stubs(inputs: _BuildInputs) -> tuple[str, str]:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="With --npq: a Jupyter notebook (.ipynb) to publish with the platform.",
 )
+@click.option(
+    "--ui",
+    "ui_path",
+    default=None,
+    type=click.Path(exists=True, dir_okay=False, path_type=Path),
+    help="With --npq: a declarative UI document (.fgui.json) to publish with the platform.",
+)
 def build_cmd(
     directory: Path,
     namespace: str | None,
@@ -251,6 +263,7 @@ def build_cmd(
     npq_path: Path | None,
     simulation_path: Path | None,
     notebook_path: Path | None,
+    ui_path: Path | None,
 ) -> None:
     """Generate Platform Manifest and Design Index from a Vivado HWH file or a nanopynq .npq file."""
     if npq_path is not None:
@@ -260,6 +273,7 @@ def build_cmd(
             npq_path,
             simulation_path,
             notebook_path,
+            ui_path,
             namespace=namespace,
             semver=semver,
             tags=tags,
@@ -271,6 +285,8 @@ def build_cmd(
         raise click.UsageError("--simulation needs --npq: only a nanopynq platform has a simulation")
     if notebook_path is not None:
         raise click.UsageError("--notebook needs --npq: only a nanopynq platform has a notebook")
+    if ui_path is not None:
+        raise click.UsageError("--ui needs --npq: only a nanopynq platform has a ui")
     inputs = _collect_inputs(directory, hwh_path_opt, namespace=namespace, semver=semver, tags=tags)
     index_yaml, manifest_yaml = _render_stubs(inputs)
     _check_pushable(index_yaml, manifest_yaml)
@@ -291,6 +307,7 @@ def _build_nanopynq(
     npq_path: Path,
     simulation_path: Path | None,
     notebook_path: Path | None,
+    ui_path: Path | None,
     *,
     namespace: str | None,
     semver: str | None,
@@ -299,6 +316,8 @@ def _build_nanopynq(
     dry_run: bool,
 ) -> None:
     """Build a nanopynq platform: board and bitstream come from the .npq, which sits next to the bitstream."""
+    if ui_path is not None:
+        _check_ui_file(ui_path)
     board, bitstream_file = _read_npq_target(npq_path)
     bitstream_path = npq_path.parent / bitstream_file
     # A symlink here would copy a file from elsewhere into the project, past push's own check.
@@ -335,6 +354,7 @@ def _build_nanopynq(
         npq_file=npq_path.name,
         simulation_file=simulation_path.name if simulation_path else None,
         notebook_file=notebook_path.name if notebook_path else None,
+        ui_file=ui_path.name if ui_path else None,
     )
     platform_id = f"{board}/{runtime}"
     index_yaml = _make_index_stub(
@@ -346,13 +366,14 @@ def _build_nanopynq(
         platform_id,
         index_yaml,
         manifest_yaml,
-        # A simulation or notebook named like another file cannot get here: the manifest check wants
-        # simulation to be the platform's only .wasm and notebook its only .ipynb.
+        # A simulation, notebook or ui named like another file cannot get here: the manifest check wants
+        # simulation to be the platform's only .wasm, notebook its only .ipynb and ui its only .fgui.json.
         copies={
             bitstream_file: bitstream_path,
             npq_path.name: npq_path,
             **({simulation_path.name: simulation_path} if simulation_path else {}),
             **({notebook_path.name: notebook_path} if notebook_path else {}),
+            **({ui_path.name: ui_path} if ui_path else {}),
         },
         missing_bitstream=None,
         output_dir=output_dir,
@@ -380,6 +401,28 @@ def _read_npq_target(npq_path: Path) -> tuple[str, str]:
         click.echo(f"Error: neither the .npq nor its bitstream can be named {_MANIFEST_FILE}", err=True)
         exit_with(FailureKind.INVALID)
     return board, bitstream_file
+
+
+def _check_ui_file(ui_path: Path) -> None:
+    """Exit 3 unless *ui_path* is a regular ``.fgui.json`` file holding a valid declarative UI document."""
+    name = ui_path.name
+    if not is_single_filename(name) or not name.endswith(".fgui.json") or name == ".fgui.json":
+        click.echo(f"Error: --ui {sanitize(name)} must be a file name that ends in '.fgui.json'", err=True)
+        exit_with(FailureKind.INVALID)
+    # Checked before reading, unlike the other copies, whose content build does not read.
+    if problem := contained_file_problem(ui_path, ui_path.parent):
+        click.echo(f"Error: {problem}", err=True)
+        exit_with(FailureKind.INVALID)
+    try:
+        if ui_path.stat().st_size > MAX_UI_BYTES:
+            raise ValueError(f"larger than {MAX_UI_BYTES} bytes")
+        parse_declarative_ui_bytes(ui_path.read_bytes())
+    except OSError as exc:
+        click.echo(f"Error: Cannot read {ui_path}: {exc}", err=True)
+        exit_with(FailureKind.INFRA)
+    except ValueError as exc:  # pydantic's ValidationError included
+        click.echo(sanitize_lines(f"Error: {name} is not a valid fabricgate-ui/v1 document: {exc}"), err=True)
+        exit_with(FailureKind.INVALID)
 
 
 @dataclass(frozen=True)

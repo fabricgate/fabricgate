@@ -1287,6 +1287,75 @@ class TestNotebookRef:
         assert manifest.artifacts.metadata.file == "demo.ipynb"
 
 
+_UI_REF = {"file": "panel.fgui.json", "sha256": "66" * 32}
+
+
+class TestUiRef:
+    """The top-level ``ui`` reference: nanopynq only, the platform's only ``.fgui.json`` file."""
+
+    def test_nanopynq_accepts_a_ui(self):
+        manifest = parse_platform_manifest(yaml.safe_dump({**_nanopynq_manifest_data(), "ui": _UI_REF}))
+        assert manifest.ui == ArtifactRef(**_UI_REF)
+        assert top_level_file_refs(manifest) == [ArtifactRef(**_UI_REF)]
+
+    def test_nanopynq_accepts_all_top_level_refs_together(self):
+        data = {**_nanopynq_manifest_data(), "simulation": _SIM_REF, "notebook": _NOTEBOOK_REF, "ui": _UI_REF}
+        manifest = parse_platform_manifest(yaml.safe_dump(data))
+        assert top_level_file_refs(manifest) == [ArtifactRef(**ref) for ref in (_SIM_REF, _NOTEBOOK_REF, _UI_REF)]
+
+    @pytest.mark.parametrize("data", [_pynq_manifest_data, _linux_fpgamgr_manifest_data, _programmer_manifest_data])
+    def test_other_runtimes_refuse_it(self, data):
+        with pytest.raises(ValidationError, match="ui is not supported for runtime"):
+            parse_platform_manifest(yaml.safe_dump({**data(), "ui": _UI_REF}))
+
+    @pytest.mark.parametrize("name", ["panel.json", "panel.FGUI.JSON", "panel.Fgui.json", ".fgui.json", "panel"])
+    def test_the_ui_must_end_in_lowercase_fgui_json(self, name):
+        data = {**_nanopynq_manifest_data(), "ui": {**_UI_REF, "file": name}}
+        with pytest.raises(ValidationError, match=re.escape("must end in '.fgui.json'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    @pytest.mark.parametrize(("name", "marks"), [("panel.wasm", "simulation"), ("panel.ipynb", "notebook")])
+    def test_the_ui_may_not_take_another_refs_extension(self, name, marks):
+        data = {**_nanopynq_manifest_data(), "ui": {**_UI_REF, "file": name}}
+        with pytest.raises(ValidationError, match=f"ui '{re.escape(name)}' must not end in .*marks the {marks}"):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    @pytest.mark.parametrize("name", ["x.FGUI.JSON", ".fgui.json"])
+    @pytest.mark.parametrize("artifact", ["bitstream", "metadata"])
+    def test_no_other_file_may_end_in_fgui_json(self, artifact, name):
+        data = _nanopynq_manifest_data()
+        data["artifacts"][artifact]["file"] = name
+        with pytest.raises(ValidationError, match=re.escape(f"{artifact} '{name}' must not end in '.fgui.json'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    @pytest.mark.parametrize(("ref", "ext"), [("simulation", ".wasm"), ("notebook", ".ipynb")])
+    def test_the_other_top_level_refs_may_not_end_in_fgui_json(self, ref, ext):
+        data = {**_nanopynq_manifest_data(), ref: {**_SIM_REF, "file": "x.fgui.json"}}
+        with pytest.raises(ValidationError, match=re.escape(f"{ref} file 'x.fgui.json' must end in '{ext}'")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    def test_the_attestation_bundle_may_not_end_in_fgui_json(self):
+        bundle = {"bundle": "sig.fgui.json", "transparency_log_url": "https://rekor.sigstore.dev"}
+        data = {**_nanopynq_manifest_data(), "attestation": bundle}
+        with pytest.raises(ValidationError, match=re.escape("attestation bundle 'sig.fgui.json' must not end in")):
+            parse_platform_manifest(yaml.safe_dump(data))
+
+    @pytest.mark.parametrize("value", ["panel.fgui.json", {"file": "panel.fgui.json"}, None])
+    def test_a_published_manifest_loads_without_a_ui_that_is_not_an_artifact_ref(self, value):
+        content = yaml.safe_dump({**_nanopynq_manifest_data(), "ui": value})
+        assert parse_platform_manifest(content, published=True).ui is None
+
+    def test_a_published_manifest_of_another_runtime_loads_without_it(self):
+        content = yaml.safe_dump({**_pynq_manifest_data(), "ui": _UI_REF})
+        assert top_level_file_refs(parse_platform_manifest(content, published=True)) == []
+
+    def test_a_published_manifest_skips_the_extension_checks(self):
+        data = {**_nanopynq_manifest_data(), "ui": {**_UI_REF, "file": "panel.JSON"}}
+        data["artifacts"]["metadata"]["file"] = "x.fgui.json"
+        manifest = parse_platform_manifest(yaml.safe_dump(data), published=True)
+        assert manifest.ui.file == "panel.JSON"
+
+
 class TestDeviceFamilyForm:
     """#243: device_family has the form of a board ID, so generic-{device_family} is a valid board ID."""
 
