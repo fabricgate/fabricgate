@@ -9,6 +9,8 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+## [0.13.0] - 2026-12-08
+
 ### Added
 
 - Platform Manifest: `ui`, an optional `ArtifactRef` (`file`, `sha256`) of the `nanopynq` runtime at the top level of the manifest, beside `artifacts`, `simulation`, and `notebook`. It references a declarative UI definition (`fabricgate-ui/v1`, `.fgui.json`) published with the design for browser and Jupyter control panels (platform-manifest-schema.md §5.2, §8.1; declarative-ui-schema.md). `platform-manifest.schema.json` lists `ui` under `NanopynqManifest`, and `fabricgate.models.platform_manifest.TOP_LEVEL_FILE_REFS` now includes `"ui"`. Its name must end in `.fgui.json` (lowercase) and no other file of the platform may end in `.fgui.json` (case-insensitive), the attestation bundle, `simulation`, and `notebook` included (exit 3 on push). A manifest read from the registry (`parse_platform_manifest(..., published=True)`) is not checked for either, and a `ui` there that is not an `ArtifactRef`, or that belongs to another runtime, is read as absent.
