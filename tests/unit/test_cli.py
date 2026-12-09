@@ -2749,6 +2749,63 @@ def test_yank_not_found(monkeypatch) -> None:
     assert result.exit_code == 1
 
 
+def test_yank_shows_a_skipped_version(monkeypatch) -> None:
+    """A version the registry skipped is shown as such, with why when its state says."""
+    results = [
+        YankResult(name="alice/counter", version="0.9.0", yanked_reason="cve"),
+        YankResult(name="alice/counter", version="1.0.0", yanked_reason="earlier", status="skipped"),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.yank.sdk_api.yank", lambda *_a, **_kw: results)
+
+    result = CliRunner().invoke(main, ["yank", "alice/counter", "0.9.0", "1.0.0", "--reason", "cve"])
+    assert result.exit_code == 0, result.output
+    assert "  \u2713 yanked  alice/counter:0.9.0\n" in result.output
+    assert "  - skipped  alice/counter:1.0.0 (already yanked)\n" in result.output
+
+    result = CliRunner().invoke(main, ["--json", "yank", "alice/counter", "0.9.0", "1.0.0", "--reason", "cve"])
+    assert [item["status"] for item in json.loads(result.output)] == ["yanked", "skipped"]
+
+
+def test_deprecate_shows_a_skipped_version(monkeypatch) -> None:
+    results = [
+        DeprecateResult(name="alice/counter", version="0.9.0", deprecated=False, status="skipped"),
+        DeprecateResult(
+            name="alice/counter", version="1.0.0", deprecated=True, deprecation_message="earlier", status="skipped"
+        ),
+        DeprecateResult(name="alice/counter", version="1.1.0", deprecated=True, deprecation_message="old"),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.deprecate.sdk_api.deprecate", lambda *_a, **_kw: results)
+
+    result = CliRunner().invoke(main, ["deprecate", "alice/counter", "0.9.0", "1.0.0", "1.1.0", "--message", "old"])
+    assert result.exit_code == 0, result.output
+    assert "  - skipped  alice/counter:0.9.0\n" in result.output
+    assert "  - skipped  alice/counter:1.0.0 (already deprecated)\n" in result.output
+    assert "  \u2713 deprecated  alice/counter:1.1.0\n" in result.output
+
+
+def test_lifecycle_prints_what_was_set_only_when_a_version_changed(monkeypatch) -> None:
+    """When the registry skipped every version, nothing was set, so no Reason / Message / Successor line."""
+    yanked = [
+        YankResult(name="alice/counter", version=v, yanked_reason="old", status="skipped") for v in ("1.0.0", "1.1.0")
+    ]
+    deprecated = [
+        DeprecateResult(name="alice/counter", version=v, deprecated=True, deprecation_message="old", status="skipped")
+        for v in ("1.0.0", "1.1.0")
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.yank.sdk_api.yank", lambda *_a, **_kw: yanked)
+    monkeypatch.setattr("fabricgate.cli.commands.deprecate.sdk_api.deprecate", lambda *_a, **_kw: deprecated)
+
+    result = CliRunner().invoke(main, ["yank", "alice/counter", "1.0.0", "1.1.0", "--reason", "new"])
+    assert result.exit_code == 0, result.output
+    assert "Reason:" not in result.output
+
+    args = ["deprecate", "alice/counter", "1.0.0", "1.1.0", "--message", "new", "--successor", "2.0.0"]
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert "Message:" not in result.output
+    assert "Successor:" not in result.output
+
+
 # ===========================================================================
 # CLI-DEPRECATE-001: deprecate command
 # ===========================================================================

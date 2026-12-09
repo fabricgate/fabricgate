@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from datetime import datetime
+from typing import Literal
 
 from pydantic import Field, SerializeAsAny
 
@@ -256,22 +257,32 @@ class WebhookDeliveryItem(FabricGateModel):
 
 
 class YankResult(FabricGateModel):
-    """Return value of a single ``fabricgate.yank()`` call."""
+    """One version in the return value of ``fabricgate.yank()``.
+
+    ``status`` is ``skipped`` when the registry left the version as it was; the other
+    fields then hold the version's state, read back from the registry.
+    """
 
     name: DesignName
     version: SemVer
     yanked: bool = True
     yanked_reason: str
+    status: Literal["yanked", "skipped"] = "yanked"
 
 
 class DeprecateResult(FabricGateModel):
-    """Return value of a single ``fabricgate.deprecate()`` call."""
+    """One version in the return value of ``fabricgate.deprecate()`` or ``fabricgate.undeprecate()``.
+
+    ``status`` is ``skipped`` when the registry left the version as it was; the other
+    fields then hold the version's state, read back from the registry.
+    """
 
     name: DesignName
     version: SemVer
     deprecated: bool
     deprecation_message: str | None = None
     successor: str | None = None
+    status: Literal["deprecated", "undeprecated", "skipped"] = "deprecated"
 
 
 class LicenseCheckToolReq(FabricGateModel):
