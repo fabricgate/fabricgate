@@ -14,7 +14,7 @@ from click.testing import CliRunner, Result
 from fabricgate.cli.commands.build import build_cmd
 from fabricgate.client.publisher import MAX_NPQ_BYTES, collect_artifacts, load_design_index
 from fabricgate.models.board_db import BoardDb, BoardEntry
-from fabricgate.sdk.build import make_index_stub, make_manifest_stub, resolve_board_id
+from fabricgate.sdk.build import interfaces_to_manifest, make_index_stub, make_manifest_stub, resolve_board_id
 from fabricgate.sdk.hwh_parser import (
     HwhInfo,
     HwhParseError,
@@ -349,29 +349,21 @@ class TestResolveBoardId:
 
 class TestInterfacesToManifest:
     def test_axi4lite_protocol(self) -> None:
-        from fabricgate.sdk.build import interfaces_to_manifest
-
         ifaces = [ParsedInterface(name="S_AXI", vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4Lite")]
         result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi-lite"
 
     def test_axi4stream_protocol_not_misclassified_as_axi(self) -> None:
-        from fabricgate.sdk.build import interfaces_to_manifest
-
         ifaces = [ParsedInterface(name="M_AXIS", vlnv="xilinx.com:interface:axis_rtl:1.0", protocol="AXI4Stream")]
         result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi-stream"
 
     def test_axi4_full_protocol(self) -> None:
-        from fabricgate.sdk.build import interfaces_to_manifest
-
         ifaces = [ParsedInterface(name="M_AXI", vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4")]
         result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi"
 
     def test_stream_detected_from_vlnv_when_no_protocol(self) -> None:
-        from fabricgate.sdk.build import interfaces_to_manifest
-
         ifaces = [ParsedInterface(name="M_AXIS", vlnv="xilinx.com:interface:axis_rtl:1.0", protocol=None)]
         result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi-stream"
@@ -382,14 +374,10 @@ class TestInterfacesToManifest:
         ids=["unknown-protocol", "no-protocol-not-stream"],
     )
     def test_falls_back_to_axi_lite(self, vlnv: str, protocol: str | None) -> None:
-        from fabricgate.sdk.build import interfaces_to_manifest
-
         result = interfaces_to_manifest([ParsedInterface(name="S", vlnv=vlnv, protocol=protocol)])
         assert result[0].type == "axi-lite"
 
     def test_base_address_forwarded(self) -> None:
-        from fabricgate.sdk.build import interfaces_to_manifest
-
         ifaces = [ParsedInterface(name="S_AXI", vlnv="x:y:aximm:1.0", protocol="AXI4Lite", base_address="0x41200000")]
         result = interfaces_to_manifest(ifaces)
         assert result[0].base == "0x41200000"
