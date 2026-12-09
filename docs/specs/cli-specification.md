@@ -1147,7 +1147,7 @@ fabricgate webhook create --namespace <ns> --url <url> --events <event,...> [--d
 | Option | Required | Description |
 |---|:---:|---|
 | `--namespace` | ✓ | 対象ネームスペース |
-| `--url` | ✓ | 通知先 URL（HTTPS 必須） |
+| `--url` | ✓ | 通知先 URL（HTTPS 必須。ユーザー名・パスワード、空白、制御文字は含められない） |
 | `--events` | ✓ | カンマ区切りイベント種別 |
 | `--design` | — | 特定 design のみ購読する場合に指定 |
 

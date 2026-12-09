@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from pydantic import EmailStr, Field, field_validator, model_validator
+from pydantic import AfterValidator, EmailStr, Field, field_validator, model_validator
 
 from fabricgate.models.common import (
     FabricGateModel,
@@ -21,6 +21,9 @@ from fabricgate.models.common import (
 
 NamespaceStatus = Literal["active", "reserved", "verified", "suspended"]
 SponsorTier = Literal["platinum", "gold", "silver"]
+
+# Free text the registry stores and shows to people: no HTML markup or JavaScript.
+_PlainText = Annotated[str, AfterValidator(reject_unsafe_html)]
 
 
 # ---------------------------------------------------------------------------
@@ -75,10 +78,10 @@ class NamespaceCreateRequest(FabricGateModel):
     display_name: str = Field(max_length=128)
     description: str = Field(default="", max_length=500)
 
-    @field_validator("description", mode="before")
+    @field_validator("display_name", "description", mode="before")
     @classmethod
-    def description_no_unsafe_html(cls, v: object) -> object:
-        """Reject HTML markup and JavaScript in the description field."""
+    def text_no_unsafe_html(cls, v: object) -> object:
+        """Reject HTML markup and JavaScript in the display name and description fields."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
         return v
@@ -94,10 +97,10 @@ class NamespaceUpdateRequest(FabricGateModel):
     display_name: str | None = Field(default=None, max_length=128)
     description: str | None = Field(default=None, max_length=500)
 
-    @field_validator("description", mode="before")
+    @field_validator("display_name", "description", mode="before")
     @classmethod
-    def description_no_unsafe_html(cls, v: object) -> object:
-        """Reject HTML markup and JavaScript in the description field."""
+    def text_no_unsafe_html(cls, v: object) -> object:
+        """Reject HTML markup and JavaScript in the display name and description fields."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
         return v
@@ -144,7 +147,7 @@ class SearchParams(FabricGateModel):
 class YankRequest(FabricGateModel):
     """Soft-delete (yank) a version."""
 
-    reason: str = Field(default="", max_length=500)
+    reason: _PlainText = Field(default="", max_length=500)
 
 
 # ---------------------------------------------------------------------------
@@ -155,7 +158,7 @@ class YankRequest(FabricGateModel):
 class DeprecateRequest(FabricGateModel):
     """``POST .../versions/{v}/deprecate`` — mark a version as deprecated."""
 
-    deprecation_message: str | None = Field(default=None, max_length=500)
+    deprecation_message: _PlainText | None = Field(default=None, max_length=500)
     successor: SemVer | None = Field(
         default=None,
         description="Recommended successor version (semver string).",
@@ -171,7 +174,7 @@ class BatchYankRequest(FabricGateModel):
     """``POST .../designs/{d}/batch-yank`` — bulk yank up to 50 versions."""
 
     versions: list[SemVer] = Field(..., min_length=1, max_length=50)
-    reason: str = Field(default="", max_length=500)
+    reason: _PlainText = Field(default="", max_length=500)
 
     @field_validator("versions")
     @classmethod
@@ -185,7 +188,7 @@ class BatchDeprecateRequest(FabricGateModel):
     """``POST .../designs/{d}/batch-deprecate`` — bulk deprecate up to 50 versions."""
 
     versions: list[SemVer] = Field(..., min_length=1, max_length=50)
-    deprecation_message: str | None = Field(default=None, max_length=500)
+    deprecation_message: _PlainText | None = Field(default=None, max_length=500)
     successor: SemVer | None = Field(
         default=None,
         description="Recommended successor version (semver string).",
@@ -268,4 +271,4 @@ class ApiKeyUpdateRequest(FabricGateModel):
 class SuspendRequest(FabricGateModel):
     """``POST /api/v1/admin/users/{username}/suspend`` request."""
 
-    reason: str = Field(default="", max_length=500)
+    reason: _PlainText = Field(default="", max_length=500)
