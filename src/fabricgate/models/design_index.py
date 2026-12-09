@@ -22,6 +22,9 @@ from fabricgate.models.platform_manifest import ShellDependency
 
 logger = logging.getLogger(__name__)
 
+# The host part stops at the first "/", "?" or "#", so an "@" in a path or query is accepted.
+_HTTP_LINK = r"^https?://[^\s/?#@\x00-\x1f\x7f]+([/?#][^\s\x00-\x1f\x7f]*)?$"
+
 
 class PlatformEntry(FabricGateModel):
     """A single platform entry within a Design Index."""
@@ -53,8 +56,9 @@ class DesignIndex(FabricGateModel):
     license: SpdxExpression | None = None
     author: str | None = None
     # Shown as links (web UI, CLI), so only http(s): no javascript:, file: or data: URLs (#47).
-    repository: str | None = Field(default=None, pattern=r"^https?://\S+$")
-    docs: str | None = Field(default=None, pattern=r"^https?://\S+$")
+    # No user name or password before the host, and no spaces or control characters anywhere.
+    repository: str | None = Field(default=None, pattern=_HTTP_LINK)
+    docs: str | None = Field(default=None, pattern=_HTTP_LINK)
     tags: list[str] = Field(default_factory=list, max_length=10)
     platforms: list[PlatformEntry] = Field(min_length=1)
 
@@ -64,6 +68,16 @@ class DesignIndex(FabricGateModel):
         """Reject HTML markup and JavaScript in the summary field."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
+        return v
+
+    @field_validator("tags", mode="before")
+    @classmethod
+    def tags_no_unsafe_html(cls, v: object) -> object:
+        """Reject HTML markup and JavaScript in each tag."""
+        if isinstance(v, list):
+            for tag in v:
+                if isinstance(tag, str):
+                    reject_unsafe_html(tag)
         return v
 
     @model_validator(mode="after")

@@ -454,7 +454,16 @@ class TestDesignIndex:
         assert idx.tags == ["test", "demo"]
 
     @pytest.mark.parametrize("field", ["repository", "docs"])
-    @pytest.mark.parametrize("url", ["https://github.com/fabricgate/blink", "http://example.com/docs#intro"])
+    @pytest.mark.parametrize(
+        "url",
+        [
+            "https://github.com/fabricgate/blink",
+            "http://example.com/docs#intro",
+            "https://example.com/@user/repo",
+            "https://example.com:8443/a?b=c@d#e",
+            "http://[::1]:8080/x",
+        ],
+    )
     def test_http_links_accepted(self, field: str, url: str):
         idx = DesignIndex.model_validate({**_minimal_index_data(), field: url})
         assert getattr(idx, field) == url
@@ -470,10 +479,19 @@ class TestDesignIndex:
             "https://",
             "https://example.com/a b",
             " https://example.com",
+            "https://user@example.com/x",
+            "https://user:pw@example.com/x",
+            "https://example.com\\@evil.com/",
+            "https:///x",
+            "https://example.com/a\x01b",
+            "https://exa\x7fmple.com/",
         ],
     )
     def test_non_http_links_rejected(self, field: str, url: str):
-        """repository / docs are shown as links, so only http(s) URLs are accepted (#47)."""
+        """repository / docs are shown as links, so only http(s) URLs are accepted (#47).
+
+        No user name or password either, and no control characters.
+        """
         with pytest.raises(ValidationError, match=field):
             DesignIndex.model_validate({**_minimal_index_data(), field: url})
 
@@ -581,6 +599,41 @@ class TestDesignIndex:
         # summary defaults to None — should pass validation
         idx = DesignIndex.model_validate(data)
         assert idx.summary is None
+
+
+@pytest.mark.parametrize(
+    ("model", "field", "base"),
+    [
+        ("fabricgate.models.api.requests:NamespaceCreateRequest", "display_name", {"name": "test-ns"}),
+        ("fabricgate.models.api.requests:NamespaceUpdateRequest", "display_name", {}),
+        ("fabricgate.models.api.requests:YankRequest", "reason", {}),
+        ("fabricgate.models.api.requests:BatchYankRequest", "reason", {"versions": ["1.0.0"]}),
+        ("fabricgate.models.api.requests:DeprecateRequest", "deprecation_message", {}),
+        ("fabricgate.models.api.requests:BatchDeprecateRequest", "deprecation_message", {"versions": ["1.0.0"]}),
+        ("fabricgate.models.api.requests:SuspendRequest", "reason", {}),
+    ],
+)
+def test_free_text_rejects_unsafe_html(model: str, field: str, base: dict[str, object]) -> None:
+    """Free text the registry stores and shows to people is checked like summary and description."""
+    import importlib
+
+    module, name = model.split(":")
+    cls = getattr(importlib.import_module(module), name)
+    assert getattr(cls.model_validate({**base, field: "fine text, v < 2.0"}), field) == "fine text, v < 2.0"
+    with pytest.raises(ValidationError, match="HTML tags and unsafe content"):
+        cls.model_validate({**base, field: "<b>bold</b>"})
+
+
+def test_design_index_author_takes_a_name_with_an_email() -> None:
+    """The common "Name <email>" form is not HTML, so author is not checked for markup."""
+    author = "Jane Doe <jane@example.com>"
+    assert DesignIndex.model_validate({**_minimal_index_data(), "author": author}).author == author
+
+
+def test_design_index_tags_reject_unsafe_html() -> None:
+    assert DesignIndex.model_validate({**_minimal_index_data(), "tags": ["axi", "dma"]}).tags == ["axi", "dma"]
+    with pytest.raises(ValidationError, match="HTML tags and unsafe content"):
+        DesignIndex.model_validate({**_minimal_index_data(), "tags": ["axi", "<img src=x>"]})
 
 
 class TestNamespaceCreateRequestHtmlSafety:

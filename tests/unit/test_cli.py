@@ -4952,6 +4952,9 @@ def test_stats_version_that_is_not_semver_exits_3() -> None:
         ("https://[bad", "Invalid webhook URL"),
         ("https://example.com:abc/x", "Invalid webhook URL"),
         ("https://user:pw@example.com/x", "must not contain a user name or password"),
+        ("https://exa mple.com/x", "must not contain spaces or control characters"),
+        ("https://example.com/x\n", "must not contain spaces or control characters"),
+        ("https://example.com/a\x01b", "must not contain spaces or control characters"),
     ],
 )
 def test_webhook_create_rejects_a_bad_url_with_exit_3(url: str, message: str) -> None:
