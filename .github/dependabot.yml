@@ -7,6 +7,10 @@ updates:
     schedule:
       interval: "weekly"
     groups:
+      # types-* stubs bump a fourth version field (6.0.12.YYYYMMDD), which Dependabot does not count
+      # as minor or patch, so they used to come as one PR each. They only feed mypy.
+      type-stubs:
+        patterns: ["types-*"]
       python-minor-patch:
         patterns: ["*"]
         update-types: ["minor", "patch"]
