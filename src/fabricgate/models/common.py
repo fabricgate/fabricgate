@@ -19,10 +19,18 @@ from pydantic import BaseModel, ConfigDict, Field
 #
 # Known limitation: `< script>` (space after `<`) is not matched, but browsers
 # do not interpret such tokens as tags, so it poses no XSS risk.
+#
+# These words are not refused before "=" (`online=false`, #328); every other `on…=` still is. A word can be
+# listed only if what follows its "on" is not an event name.
+_ON_WORDS = (
+    "online", "once", "only", "ongoing", "onto", "onset", "onward", "onwards",
+    "onboard", "onboarding", "onsite", "onscreen", "onshore",
+)  # fmt: skip
 _UNSAFE_HTML_RE = re.compile(
     r"<[a-zA-Z!]"  # opening tag or comment/doctype
     r"|</[a-zA-Z]"  # closing tag
-    r"|\bon[a-z]{2,}\s*="  # JS event handlers (onclick=, onerror=, …)
+    # JS event handlers (onclick=, …). (?a:…) keeps the listed words ASCII: IGNORECASE alone reads U+017F as "s".
+    r"|\bon(?!(?a:(?:" + "|".join(w[2:] for w in _ON_WORDS) + r")\s*=))[a-z]{2,}\s*="
     r"|javascript\s*:"  # javascript: URLs
     r"|vbscript\s*:",  # vbscript: URLs
     re.IGNORECASE,
