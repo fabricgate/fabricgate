@@ -485,6 +485,10 @@ class TestDesignIndex:
             "https:///x",
             "https://example.com/a\x01b",
             "https://exa\x7fmple.com/",
+            "https://exa\ufeffmple.com/",  # in \s of JavaScript only (#328)
+            "https://example.com/a\ufeffb",
+            "https://example.com/a\x85b",  # in \s of pydantic only (#328)
+            "https://exa\x85mple.com/",
         ],
     )
     def test_non_http_links_rejected(self, field: str, url: str):
