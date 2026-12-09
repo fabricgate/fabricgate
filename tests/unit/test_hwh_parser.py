@@ -11,14 +11,10 @@ import pytest
 import yaml
 from click.testing import CliRunner, Result
 
-from fabricgate.cli.commands.build import (
-    _make_index_stub,
-    _make_manifest_stub,
-    _resolve_board_id,
-    build_cmd,
-)
+from fabricgate.cli.commands.build import build_cmd
 from fabricgate.client.publisher import MAX_NPQ_BYTES, collect_artifacts, load_design_index
 from fabricgate.models.board_db import BoardDb, BoardEntry
+from fabricgate.sdk.build import make_index_stub, make_manifest_stub, resolve_board_id
 from fabricgate.sdk.hwh_parser import (
     HwhInfo,
     HwhParseError,
@@ -285,7 +281,7 @@ class TestResolveBoardId:
             device_family="xczu7ev",
             package="ffvc1156",
         )
-        board_id, df = _resolve_board_id(info, db)
+        board_id, df = resolve_board_id(info, db)
         assert board_id == "zcu104"
         assert df == "xczu7ev"
 
@@ -297,7 +293,7 @@ class TestResolveBoardId:
             device_family="xczu7ev",
             package="ffvc1156",
         )
-        board_id, df = _resolve_board_id(info, db)
+        board_id, df = resolve_board_id(info, db)
         assert board_id == "generic-xczu7ev"
         assert df == "xczu7ev"
 
@@ -310,7 +306,7 @@ class TestResolveBoardId:
             package="ffvc1156",
             interfaces=[ParsedInterface(name="MIPI", vlnv="xilinx.com:interface:mipi_csi2_rtl:1.0")],
         )
-        board_id, df = _resolve_board_id(info, db)
+        board_id, df = resolve_board_id(info, db)
         assert board_id == "custom-xczu7ev-ffvc1156"
         assert df == "xczu7ev"
 
@@ -323,7 +319,7 @@ class TestResolveBoardId:
             package=None,
             interfaces=[ParsedInterface(name="MIPI", vlnv="xilinx.com:interface:mipi_csi2_rtl:1.0")],
         )
-        board_id, df = _resolve_board_id(info, db)
+        board_id, df = resolve_board_id(info, db)
         assert board_id == "custom-xczu7ev"
         assert df == "xczu7ev"
 
@@ -335,13 +331,13 @@ class TestResolveBoardId:
             device_family="xc7z020",
             package="clg400",
         )
-        board_id, _ = _resolve_board_id(info, db)
+        board_id, _ = resolve_board_id(info, db)
         assert board_id == "generic-xc7z020"
 
     def test_fallback_when_no_device_family(self) -> None:
         db = _minimal_board_db([])
         info = HwhInfo(boardpart=None, part=None, device_family=None, package=None)
-        board_id, df = _resolve_board_id(info, db)
+        board_id, df = resolve_board_id(info, db)
         assert board_id == "generic-unknown"
         assert df is None
 
@@ -353,31 +349,31 @@ class TestResolveBoardId:
 
 class TestInterfacesToManifest:
     def test_axi4lite_protocol(self) -> None:
-        from fabricgate.cli.commands.build import _interfaces_to_manifest
+        from fabricgate.sdk.build import interfaces_to_manifest
 
         ifaces = [ParsedInterface(name="S_AXI", vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4Lite")]
-        result = _interfaces_to_manifest(ifaces)
+        result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi-lite"
 
     def test_axi4stream_protocol_not_misclassified_as_axi(self) -> None:
-        from fabricgate.cli.commands.build import _interfaces_to_manifest
+        from fabricgate.sdk.build import interfaces_to_manifest
 
         ifaces = [ParsedInterface(name="M_AXIS", vlnv="xilinx.com:interface:axis_rtl:1.0", protocol="AXI4Stream")]
-        result = _interfaces_to_manifest(ifaces)
+        result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi-stream"
 
     def test_axi4_full_protocol(self) -> None:
-        from fabricgate.cli.commands.build import _interfaces_to_manifest
+        from fabricgate.sdk.build import interfaces_to_manifest
 
         ifaces = [ParsedInterface(name="M_AXI", vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4")]
-        result = _interfaces_to_manifest(ifaces)
+        result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi"
 
     def test_stream_detected_from_vlnv_when_no_protocol(self) -> None:
-        from fabricgate.cli.commands.build import _interfaces_to_manifest
+        from fabricgate.sdk.build import interfaces_to_manifest
 
         ifaces = [ParsedInterface(name="M_AXIS", vlnv="xilinx.com:interface:axis_rtl:1.0", protocol=None)]
-        result = _interfaces_to_manifest(ifaces)
+        result = interfaces_to_manifest(ifaces)
         assert result[0].type == "axi-stream"
 
     @pytest.mark.parametrize(
@@ -386,16 +382,16 @@ class TestInterfacesToManifest:
         ids=["unknown-protocol", "no-protocol-not-stream"],
     )
     def test_falls_back_to_axi_lite(self, vlnv: str, protocol: str | None) -> None:
-        from fabricgate.cli.commands.build import _interfaces_to_manifest
+        from fabricgate.sdk.build import interfaces_to_manifest
 
-        result = _interfaces_to_manifest([ParsedInterface(name="S", vlnv=vlnv, protocol=protocol)])
+        result = interfaces_to_manifest([ParsedInterface(name="S", vlnv=vlnv, protocol=protocol)])
         assert result[0].type == "axi-lite"
 
     def test_base_address_forwarded(self) -> None:
-        from fabricgate.cli.commands.build import _interfaces_to_manifest
+        from fabricgate.sdk.build import interfaces_to_manifest
 
         ifaces = [ParsedInterface(name="S_AXI", vlnv="x:y:aximm:1.0", protocol="AXI4Lite", base_address="0x41200000")]
-        result = _interfaces_to_manifest(ifaces)
+        result = interfaces_to_manifest(ifaces)
         assert result[0].base == "0x41200000"
 
 
@@ -406,7 +402,7 @@ class TestInterfacesToManifest:
 
 class TestMakeManifestStub:
     def test_basic_fields_present(self) -> None:
-        result = _make_manifest_stub(
+        result = make_manifest_stub(
             runtime="pynq",
             board="zcu104",
             device_family="xczu7ev",
@@ -425,7 +421,7 @@ class TestMakeManifestStub:
         assert "hwh" in data["artifacts"]
 
     def test_no_device_family_omitted(self) -> None:
-        result = _make_manifest_stub(
+        result = make_manifest_stub(
             runtime="pynq",
             board="generic-xczu7ev",
             device_family=None,
@@ -440,7 +436,7 @@ class TestMakeManifestStub:
         from fabricgate.models.platform_manifest import Interface
 
         ifaces = [Interface(name="S_AXI_0", type="axi-lite", base="0x41200000")]
-        result = _make_manifest_stub(
+        result = make_manifest_stub(
             runtime="pynq",
             board="zcu104",
             device_family="xczu7ev",
@@ -455,7 +451,7 @@ class TestMakeManifestStub:
 
 class TestMakeIndexStub:
     def test_basic_fields_present(self) -> None:
-        result = _make_index_stub(
+        result = make_index_stub(
             design_name="myns/blink",
             version="1.0.0",
             summary="LED blink",
@@ -472,7 +468,7 @@ class TestMakeIndexStub:
         assert data["platforms"][0]["digest"].startswith("sha256:")
 
     def test_no_summary_omitted(self) -> None:
-        result = _make_index_stub(
+        result = make_index_stub(
             design_name="myns/blink",
             version="1.0.0",
             summary=None,
@@ -1114,7 +1110,7 @@ class TestBuildOutputIsPushable:
 
     def test_manifest_push_would_reject_is_not_written(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """#152: the generated manifest goes through push's parser too (here: a stub missing the hwh)."""
-        monkeypatch.setattr("fabricgate.cli.commands.build._HWH_RUNTIME", "none")
+        monkeypatch.setattr("fabricgate.sdk.build.HWH_RUNTIME", "none")
         result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, [], _BUILD_INPUT)
         assert result.exit_code == 3, result.output
         assert "manifest.yaml would be rejected by push" in result.output

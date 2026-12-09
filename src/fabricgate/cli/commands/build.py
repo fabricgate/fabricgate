@@ -22,15 +22,20 @@ from fabricgate.models.board_db import BoardDb
 from fabricgate.models.common import DesignName, SemVer, load_yaml
 from fabricgate.models.declarative_ui import MAX_UI_BYTES, parse_declarative_ui_bytes
 from fabricgate.models.design_index import DesignIndex
-from fabricgate.models.platform_manifest import Interface, parse_platform_manifest
-from fabricgate.sdk.hwh_parser import HwhInfo, HwhParseError, ParsedInterface, find_hwh_files, parse_hwh
+from fabricgate.models.platform_manifest import parse_platform_manifest
+from fabricgate.sdk.build import (
+    BITSTREAM_FILE,
+    HWH_FILE,
+    HWH_RUNTIME,
+    interfaces_to_manifest,
+    make_index_stub,
+    make_manifest_stub,
+    resolve_board_id,
+)
+from fabricgate.sdk.hwh_parser import HwhInfo, HwhParseError, find_hwh_files, parse_hwh
 
-# Artifact file names the manifest stub declares, next to manifest.yaml.
-_BITSTREAM_FILE = "design.bit"
-_HWH_FILE = "design.hwh"
+# The manifest file build writes next to the artifacts.
 _MANIFEST_FILE = "manifest.yaml"
-# Of the runtimes build offers, only pynq's manifest has an hwh artifact.
-_HWH_RUNTIME = "pynq"
 
 _DESIGN_NAME_ADAPTER: TypeAdapter[str] = TypeAdapter(DesignName)
 _SEMVER_ADAPTER: TypeAdapter[str] = TypeAdapter(SemVer)
@@ -45,152 +50,22 @@ def _stdin_is_tty() -> bool:
     return sys.stdin.isatty()
 
 
-def _resolve_board_id(
-    hwh_info: HwhInfo,
-    db: BoardDb,
-) -> tuple[str, str | None]:
-    """Return ``(board_id, device_family)`` from *hwh_info* and *db*.
-
-    Resolution order:
-    1. BOARDPART lookup in Board DB.
-    2. Virtual board based on *design_portability*.
-    """
-    if hwh_info.boardpart:
-        entry = db.lookup_by_boardpart(hwh_info.boardpart)
-        if entry:
-            return entry.board_id, entry.device_family
-
-    portability = hwh_info.design_portability
-    df = hwh_info.device_family
-    pkg = hwh_info.package
-
-    if portability == "board-specific" and df and pkg:
-        return f"custom-{df}-{pkg}", df
-    if portability == "board-specific" and df:
-        return f"custom-{df}", df
-    # axi-only or io-constrained
-    if df:
-        return f"generic-{df}", df
-    return "generic-unknown", None
-
-
-def _interfaces_to_manifest(parsed: list[ParsedInterface]) -> list[Interface]:
-    """Convert parsed HWH interfaces to manifest :class:`Interface` objects."""
-    result: list[Interface] = []
-    for p in parsed:
-        iface_type = "axi-lite"
-        if p.protocol:
-            proto = p.protocol.lower()
-            if "stream" in proto:
-                iface_type = "axi-stream"
-            elif "lite" in proto:
-                iface_type = "axi-lite"
-            elif "axi4" in proto:
-                iface_type = "axi"
-        elif "stream" in p.vlnv.lower() or "axis_rtl" in p.vlnv.lower():
-            iface_type = "axi-stream"
-        result.append(
-            Interface(
-                name=p.name,
-                type=iface_type,
-                base=p.base_address,
-            )
-        )
-    return result
-
-
 # ---------------------------------------------------------------------------
 # YAML generation
 # ---------------------------------------------------------------------------
 
 
-def _make_manifest_stub(
-    *,
-    runtime: str,
-    board: str,
-    device_family: str | None,
-    design_ref: str,
-    interfaces: list[Interface],
-    design_portability: str | None,
-    bitstream_file: str = _BITSTREAM_FILE,
-    npq_file: str | None = None,
-    simulation_file: str | None = None,
-    notebook_file: str | None = None,
-    ui_file: str | None = None,
-) -> str:
-    """Return a YAML string for a platform manifest stub.
-
-    Artifact hashes are placeholder values; ``fabricgate push`` replaces them
-    with the hashes of the files it uploads.
-    """
-    placeholder = "a" * 64
-    artifacts = {"bitstream": {"file": bitstream_file, "sha256": placeholder}}
-    if runtime == _HWH_RUNTIME:
-        artifacts["hwh"] = {"file": _HWH_FILE, "sha256": placeholder}
-    if npq_file is not None:
-        artifacts["metadata"] = {"file": npq_file, "sha256": placeholder}
-    data: dict[str, object] = {
-        "schema": "fabricgate-platform/v1",
-        "runtime": runtime,
-        "board": board,
-        "design_ref": design_ref,
-        "artifacts": artifacts,
-    }
-    if simulation_file is not None:
-        # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
-        data["simulation"] = {"file": simulation_file, "sha256": placeholder}
-    if notebook_file is not None:
-        # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
-        data["notebook"] = {"file": notebook_file, "sha256": placeholder}
-    if ui_file is not None:
-        # At the top level, beside artifacts (platform-manifest-schema.md §5.2).
-        data["ui"] = {"file": ui_file, "sha256": placeholder}
-    if device_family:
-        data["device_family"] = device_family
-    if design_portability:
-        data["design_portability"] = design_portability
-    if interfaces:
-        data["interfaces"] = [
-            {k: v for k, v in {"name": i.name, "type": i.type, "base": i.base}.items() if v is not None}
-            for i in interfaces
-        ]
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
-
-
-def _make_index_stub(
-    *,
-    design_name: str,
-    version: str,
-    summary: str | None,
-    tags: list[str],
-    platform_id: str,
-) -> str:
-    """Return a YAML string for a design index stub."""
-    placeholder = "sha256:" + "a" * 64
-    data: dict[str, object] = {
-        "schema": "fabricgate-index/v1",
-        "name": design_name,
-        "version": version,
-        "platforms": [{"platform": platform_id, "digest": placeholder}],
-    }
-    if summary:
-        data["summary"] = summary
-    if tags:
-        data["tags"] = tags
-    return yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
-
-
 def _render_stubs(inputs: _BuildInputs) -> tuple[str, str]:
     """Return ``(index_yaml, manifest_yaml)`` for *inputs*."""
-    manifest_yaml = _make_manifest_stub(
+    manifest_yaml = make_manifest_stub(
         runtime=inputs.runtime,
         board=inputs.board_id,
         device_family=inputs.device_family,
         design_ref=f"{inputs.design_name}:{inputs.version}",
-        interfaces=_interfaces_to_manifest(inputs.hwh_info.interfaces),
+        interfaces=interfaces_to_manifest(inputs.hwh_info.interfaces),
         design_portability=inputs.hwh_info.design_portability,
     )
-    index_yaml = _make_index_stub(
+    index_yaml = make_index_stub(
         design_name=inputs.design_name,
         version=inputs.version,
         summary=inputs.description,
@@ -312,14 +187,14 @@ def build_cmd(
     if append_to is not None:
         index_yaml = _append_platform(*append_to, inputs.platform_id)
     _check_pushable(index_yaml, manifest_yaml)
-    copies = {_HWH_FILE: inputs.hwh_path} if inputs.runtime == _HWH_RUNTIME else {}
+    copies = {HWH_FILE: inputs.hwh_path} if inputs.runtime == HWH_RUNTIME else {}
     _write_outputs(
         inputs.design_name,
         inputs.platform_id,
         index_yaml,
         manifest_yaml,
         copies=copies,
-        missing_bitstream=_BITSTREAM_FILE,
+        missing_bitstream=BITSTREAM_FILE,
         output_dir=output_dir,
         dry_run=dry_run,
         existing_index=append_to[0] if append_to is not None else None,
@@ -415,7 +290,7 @@ def _build_nanopynq(
     design_name, version, runtime, description, tag_list = _prompt_design(
         namespace, semver, tags, runtime="nanopynq", known=_known_design(append_to)
     )
-    manifest_yaml = _make_manifest_stub(
+    manifest_yaml = make_manifest_stub(
         runtime=runtime,
         board=board,
         device_family=entry.device_family if entry else None,
@@ -429,7 +304,7 @@ def _build_nanopynq(
         ui_file=ui_path.name if ui_path else None,
     )
     platform_id = f"{board}/{runtime}"
-    index_yaml = _make_index_stub(
+    index_yaml = make_index_stub(
         design_name=design_name, version=version, summary=description, tags=tag_list, platform_id=platform_id
     )
     if append_to is not None:
@@ -711,7 +586,7 @@ def _choose_board(hwh_info: HwhInfo) -> tuple[str, str | None]:
 
     if not hwh_info.boardpart:
         click.echo("  → No BOARDPART; cannot look up board")
-        return _resolve_board_id(hwh_info, db)
+        return resolve_board_id(hwh_info, db)
 
     entry = db.lookup_by_boardpart(hwh_info.boardpart)
     if entry:
@@ -720,7 +595,7 @@ def _choose_board(hwh_info: HwhInfo) -> tuple[str, str | None]:
 
     # Not in Board DB — propose virtual board
     click.echo("  → Board DB: not found")
-    proposed_board_id, device_family = _resolve_board_id(hwh_info, db)
+    proposed_board_id, device_family = resolve_board_id(hwh_info, db)
     # The suggested board id embeds the device family and package read from the .hwh PART.
     shown_board_id = sanitize(proposed_board_id)
     if hwh_info.design_portability == "axi-only":
