@@ -364,6 +364,8 @@ HWH ファイル（nanopynq では `.npq` ファイル）から Platform Manifes
 ```
 fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <tag,...>]
                      [--hwh <path> | --npq <path> [--simulation <path>] [--notebook <path>] [--ui <path>]] [--output <dir>] [--dry-run]
+fabricgate build <directory> --output <dir> --append
+                     [--hwh <path> | --npq <path> [--simulation <path>] [--notebook <path>] [--ui <path>]] [--dry-run]
 ```
 
 **Arguments:**
@@ -383,6 +385,7 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
 | `--ui <path>` | `--npq` と一緒に使う。宣言的 UI 定義（`fabricgate-ui/v1`、`.fgui.json`、256 KiB 以下）をローカル検証してプラットフォームに添える。`--npq` なしでは exit 2 |
 | `--output <dir>` | 出力先ディレクトリ（デフォルト: カレントディレクトリに `<design_slug>/`） |
 | `--dry-run` | ファイルを書き出さずに生成内容をプレビューする |
+| `--append` | `--output` にある既存の Design Index にプラットフォームを 1 つ足す。名前とバージョンは index から取る（下記「複数プラットフォームの package（`--append`）」）。`--output` なし、または `--namespace` / `--version` / `--tags` との同時指定は exit 2 |
 
 **複数 HWH ファイルの挙動:**
 
@@ -409,10 +412,22 @@ fabricgate build <directory> [--namespace <ns>] [--version <semver>] [--tags <ta
    - `<namespace>/<design>`（英小文字・数字・ハイフン）でない名前は、エラーを表示して再入力を求める
    - SemVer でないバージョン（`v1.0`、`1.0` など）も、エラーを表示して再入力を求める
    - Runtime は `pynq` と `linux-fpgamgr` から選ぶ。`nanopynq` は HWH からではなく `--npq` で作る（下記）。`programmer` も build では生成しない。HWH を出さないツールチェーン（Gowin など）のデザインが主な対象なので、platform-manifest-schema.md §6 に沿って手で書く
+   - `--append` では、名前とバージョンは既存の index から取り、説明とタグは尋ねない。尋ねるのは Runtime だけ（`--npq` では何も尋ねない）
 7. 生成した index と manifest を push と同じ検証（`DesignIndex` と Platform Manifest のスキーマ）に通す。通らなければ何も書かずに exit 3 で終わる（例: タグが 10 個を超える、説明が 200 文字を超える）。`--dry-run` でも同じ
 8. `fabricgate-index.yaml` と `<board_id>/<runtime>/manifest.yaml` を出力する。`pynq` では manifest が hwh を宣言するので、パースした HWH を manifest と同じディレクトリに `design.hwh` としてコピーする（`linux-fpgamgr` の manifest には hwh が無いのでコピーしない）。manifest は bitstream を `design.bit` として宣言するので、push の前にそのパスへ bitstream を置く。アーティファクトの sha256 はプレースホルダーのままでよい（push が埋める。§3.2）。出力先に `fabricgate-index.yaml` が既にある場合（別のボードで build した後など）は、上書きすると先に書いたプラットフォームが index から消えるので、TTY では上書きするか確認し（既定は No。No なら exit 1）、非 TTY では何も書かずに exit 1 で終わる。`--dry-run` では確認しない
+   - `--append` では、既存の index（`fabricgate-index.yaml` か `.yml`。push と同じ順で探す）の `platforms` の末尾に 1 項目（digest はプレースホルダー）を足して、同じファイルに書き戻す。ほかの項目と順序は残すが、YAML のコメントは残らない。index に同じプラットフォームがすでにあれば、何も書かずに exit 1
 
 **nanopynq（`--npq`）:** `.npq` の `board` をボード、`bitstream.file`（`.npq` と同じディレクトリのファイル）をビットストリームとし、runtime は `nanopynq` に決まる（Runtime は尋ねない）。名前・バージョン・説明・タグは上と同じく尋ねる。書く前に push と同じ `.npq` の確認（platform-manifest-schema.md §5.2）をビットストリームの実際の sha256 で行い、通らなければ exit 3。manifest は bitstream と `metadata`（`.npq`）を宣言し、両方のファイルを manifest と同じディレクトリにコピーするので、そのまま push できる。Board DB に載っているボードなら `device_family` も埋める。`--simulation <path>` を付けると、そのファイルを manifest の上位の `simulation`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.wasm` で終わらなければ exit 3。`--notebook <path>` を付けると、そのファイルを manifest の上位の `notebook`（platform-manifest-schema.md §5.2）として宣言し、同じ名前で manifest と同じディレクトリにコピーする（`.npq` と同じディレクトリになくてよい）。名前が `.ipynb` で終わらなければ exit 3。ファイルの中身は build も push も見ない。
+
+**複数プラットフォームの package（`--append`）:** 1 回目は通常の build で index を作り、2 つ目以降のボードやランタイムは同じ `--output` に `--append` で足す。最後に `fabricgate push` で全プラットフォームを 1 つのバージョンとして公開する。公開済みのバージョンに後から足すときは、足した後に `fabricgate push --add-platform <board_id>/<runtime>` を使う（§3.2）。
+
+```
+$ fabricgate build ./gowin-9k  --npq ./gowin-9k/base.npq  --output ./blink
+$ fabricgate build ./gowin-20k --npq ./gowin-20k/base.npq --output ./blink --append
+$ fabricgate push ./blink/
+```
+
+index が無い（`fabricgate-index.yaml` も `.yml` も無い）場合は、何も尋ねず何も書かずに exit 1（`Nothing to append to: ...`）。index が push の検証を通らない、またはシンボリックリンクの場合は exit 3。どちらも、HWH や `.npq` を読む前、何かを尋ねる前に終わる。
 
 **シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム・`--simulation`・`--notebook`）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
 
@@ -475,8 +490,8 @@ Run `fabricgate push ./my-design/` to publish.
 
 **Exit codes:**
 - 0: 生成成功
-- 1: HWH ファイルが見つからない / HWH パース失敗 / 非 TTY で複数 HWH が見つかり `--hwh` 未指定 / Board DB 未登録ボードの確認プロンプトを中断 / 正しいデザイン名か SemVer のバージョンが入力されないまま入力が終わった
-- 3: Board DB のスキーマ・YAML 検証失敗 / 生成した index か manifest が push の検証を通らない / コピー元か書き出し先がシンボリックリンク（何も書かない）
+- 1: HWH ファイルが見つからない / HWH パース失敗 / 非 TTY で複数 HWH が見つかり `--hwh` 未指定 / Board DB 未登録ボードの確認プロンプトを中断 / 正しいデザイン名か SemVer のバージョンが入力されないまま入力が終わった / `--append` で index が無い・index に同じプラットフォームがすでにある
+- 3: Board DB のスキーマ・YAML 検証失敗 / 生成した index か manifest が push の検証を通らない / コピー元か書き出し先がシンボリックリンク（何も書かない） / `--append` で既存の index が push の検証を通らない・シンボリックリンク
 - 4: Board DB のファイル I/O 失敗 / 生成先ディレクトリへの書き込み・HWH のコピー失敗（infrastructure）
 
 ---

@@ -1562,3 +1562,159 @@ def test_build_npq_refuses_an_oversized_file_before_reading(tmp_path: Path, monk
     result = _invoke_npq_build(tmp_path, monkeypatch, npq)
     assert result.exit_code == 3, result.output
     assert "larger than" in result.output
+
+
+# ---------------------------------------------------------------------------
+# build --append
+# ---------------------------------------------------------------------------
+
+
+def _append_npq(npq: Path, *args: str) -> Result:
+    """Run ``build --npq <npq> --output out --append`` in the current directory, answering nothing."""
+    return CliRunner().invoke(
+        build_cmd, [str(npq.parent), "--npq", str(npq), "--output", "out", "--append", *args], input=""
+    )
+
+
+class TestBuildAppend:
+    def test_append_adds_a_platform_to_the_index(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        first = _invoke_npq_build(tmp_path, monkeypatch, _write_npq(tmp_path / "g9"), "--output", "out")
+        assert first.exit_code == 0, first.output
+
+        result = _append_npq(_write_npq(tmp_path / "g20", board="tangnano20k"))
+
+        assert result.exit_code == 0, result.output
+        data = yaml.safe_load((tmp_path / "out" / "fabricgate-index.yaml").read_text())
+        assert [entry["platform"] for entry in data["platforms"]] == ["tangnano9k/nanopynq", "tangnano20k/nanopynq"]
+        assert (data["name"], data["version"]) == ("myns/base", "1.0.0")
+        manifest = yaml.safe_load((tmp_path / "out" / "tangnano20k" / "nanopynq" / "manifest.yaml").read_text())
+        assert manifest["design_ref"] == "myns/base:1.0.0"
+        index, _ = load_design_index(tmp_path / "out")
+        files = collect_artifacts(tmp_path / "out", index)
+        assert "platform:tangnano9k/nanopynq:manifest" in files
+        assert "platform:tangnano20k/nanopynq:manifest" in files
+
+    def test_append_keeps_hand_written_index_fields(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert _invoke_npq_build(tmp_path, monkeypatch, _write_npq(tmp_path / "g9"), "--output", "out").exit_code == 0
+        index_path = tmp_path / "out" / "fabricgate-index.yaml"
+        index_path.write_text(index_path.read_text() + "license: MIT\nsummary: S\n")
+
+        result = _append_npq(_write_npq(tmp_path / "g20", board="tangnano20k"))
+
+        assert result.exit_code == 0, result.output
+        data = yaml.safe_load(index_path.read_text())
+        assert (data["license"], data["summary"]) == ("MIT", "S")
+        assert len(data["platforms"]) == 2
+
+    def test_append_hwh_asks_only_the_runtime(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        first = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", "out"], _BUILD_INPUT)
+        assert first.exit_code == 0, first.output
+
+        result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--output", "out", "--append"], "linux-fpgamgr\n")
+
+        assert result.exit_code == 0, result.output
+        assert "Design name" not in result.output
+        data = yaml.safe_load((tmp_path / "out" / "fabricgate-index.yaml").read_text())
+        assert [entry["platform"] for entry in data["platforms"]] == ["zcu104/pynq", "zcu104/linux-fpgamgr"]
+
+    @pytest.mark.parametrize(
+        ("args", "expected"),
+        [
+            pytest.param(["--append"], ["--append", "--output"], id="no-output"),
+            pytest.param(
+                ["--output", "out", "--append", "--version", "1.0.0"], ["--version", "--append"], id="version"
+            ),
+            pytest.param(
+                ["--output", "out", "--append", "--namespace", "x"], ["--namespace", "--append"], id="namespace"
+            ),
+            pytest.param(["--output", "out", "--append", "--tags", "a"], ["--tags", "--append"], id="tags"),
+        ],
+    )
+    def test_append_usage_errors(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, args: list[str], expected: list[str]
+    ) -> None:
+        npq = _write_npq(tmp_path / "g9")
+        monkeypatch.chdir(tmp_path)
+
+        result = CliRunner().invoke(build_cmd, [str(npq.parent), "--npq", str(npq), *args], input="")
+
+        assert result.exit_code == 2, result.output
+        for text in expected:
+            assert text in result.output
+        assert not (tmp_path / "out").exists()
+
+    def test_append_without_an_index_exits_1(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "g9")
+        (tmp_path / "out").mkdir()
+        monkeypatch.chdir(tmp_path)
+
+        result = _append_npq(npq)
+
+        assert result.exit_code == 1, result.output
+        assert "Nothing to append to" in result.output
+        assert not (tmp_path / "out" / "tangnano9k").exists()
+
+    def test_append_existing_platform_exits_1_and_writes_nothing(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        npq = _write_npq(tmp_path / "g9")
+        assert _invoke_npq_build(tmp_path, monkeypatch, npq, "--output", "out").exit_code == 0
+        written = [tmp_path / "out" / "fabricgate-index.yaml", tmp_path / "out" / "tangnano9k/nanopynq/manifest.yaml"]
+        before = [(path.stat().st_mtime_ns, path.read_bytes()) for path in written]
+
+        result = _append_npq(npq)
+
+        assert result.exit_code == 1, result.output
+        assert "tangnano9k/nanopynq is already in" in result.output
+        assert [(path.stat().st_mtime_ns, path.read_bytes()) for path in written] == before
+
+    def test_append_invalid_index_exits_3(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert _invoke_npq_build(tmp_path, monkeypatch, _write_npq(tmp_path / "g9"), "--output", "out").exit_code == 0
+        index_path = tmp_path / "out" / "fabricgate-index.yaml"
+        data = yaml.safe_load(index_path.read_text())
+        index_path.write_text(yaml.safe_dump({**data, "platforms": []}))
+
+        result = _append_npq(_write_npq(tmp_path / "g20", board="tangnano20k"))
+
+        assert result.exit_code == 3, result.output
+        assert not (tmp_path / "out" / "tangnano20k").exists()
+
+    def test_append_writes_back_to_a_yml_index(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert _invoke_npq_build(tmp_path, monkeypatch, _write_npq(tmp_path / "g9"), "--output", "out").exit_code == 0
+        yml = tmp_path / "out" / "fabricgate-index.yml"
+        (tmp_path / "out" / "fabricgate-index.yaml").rename(yml)
+
+        result = _append_npq(_write_npq(tmp_path / "g20", board="tangnano20k"))
+
+        assert result.exit_code == 0, result.output
+        data = yaml.safe_load(yml.read_text())
+        assert [entry["platform"] for entry in data["platforms"]] == ["tangnano9k/nanopynq", "tangnano20k/nanopynq"]
+        assert not (tmp_path / "out" / "fabricgate-index.yaml").exists()
+
+    def test_append_index_symlink_exits_3(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A dangling link is not "no index": push refuses it as a link, and so does --append."""
+        npq = _write_npq(tmp_path / "g9")
+        (tmp_path / "out").mkdir()
+        (tmp_path / "out" / "fabricgate-index.yaml").symlink_to("missing.yaml")
+        monkeypatch.chdir(tmp_path)
+
+        result = _append_npq(npq)
+
+        assert result.exit_code == 3, result.output
+        assert "is a symbolic link" in result.output
+
+    def test_append_dry_run_shows_the_merged_index(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        assert _invoke_npq_build(tmp_path, monkeypatch, _write_npq(tmp_path / "g9"), "--output", "out").exit_code == 0
+        index_path = tmp_path / "out" / "fabricgate-index.yaml"
+        before = index_path.read_bytes()
+
+        result = _append_npq(_write_npq(tmp_path / "g20", board="tangnano20k"), "--dry-run")
+
+        assert result.exit_code == 0, result.output
+        shown = result.output.split("--- fabricgate-index.yaml ---", 1)[1].split("--- tangnano20k", 1)[0]
+        assert [entry["platform"] for entry in yaml.safe_load(shown)["platforms"]] == [
+            "tangnano9k/nanopynq",
+            "tangnano20k/nanopynq",
+        ]
+        assert index_path.read_bytes() == before
+        assert not (tmp_path / "out" / "tangnano20k").exists()

@@ -9,6 +9,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Added
+
+- `fabricgate build --output <dir> --append` adds the platform it builds (from an HWH or `--npq`) to the `fabricgate-index.yaml` (or `.yml`) already in `<dir>`, taking the design name and version from that index and asking only for the runtime of an HWH build, so that one package can hold several boards and runtimes before `fabricgate push` (cli-specification.md §3.2b). The index's other fields and their order are kept; its YAML comments are not. With no index in `<dir>`, or one that already lists the platform, nothing is written (exit 1); an index push would refuse is exit 3. `--append` without `--output`, or with `--namespace`, `--version` or `--tags`, is a usage error (exit 2). Additive only: a build without the option writes what it wrote before.
+
 ## [0.13.0] - 2026-12-08
 
 ### Added
