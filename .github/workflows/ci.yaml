@@ -62,7 +62,7 @@ jobs:
     # the range or takes a newer release.
     runs-on: ubuntu-latest
     env:
-      UPPER_VERSION: "2.17.0" # httpx2 and httpcore2 are released together with the same version
+      UPPER_VERSION: "2.18.1" # httpx2 and httpcore2 are released together with the same version
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
