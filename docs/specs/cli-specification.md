@@ -369,7 +369,7 @@ Added to myns/my-design:1.0.0: tangnano20k/nanopynq
 
 - プロジェクトの形は通常の push と同じ。指定したプラットフォームは index に載っていなければならない（無ければ exit 3）。指定しないプラットフォームのフォルダは読まないので、手元に無くてもよい。
 - 指定したプラットフォームには、通常の push と同じ検査をする（上記「Validation before upload」。`--artifact-url` の未宣言 filename も、指定したプラットフォームの manifest だけで判定する）。アーティファクトはオブジェクトストレージへ直接アップロードし、そのあと 1 プラットフォームにつき 1 リクエストを、指定した順に送る。途中で失敗したら、そこで止めて、足し終えたプラットフォームをメッセージに出す: `Added <platforms> to <ref>, then adding <platform> failed: <理由>`。終了コードは失敗した理由のもの。
-- index、`README.md`、index の項目の `speed_grade` は送らない。index の項目に `speed_grade` があると、registry に届かず黙って消えるので、何も送らずに exit 3 にする（その項目から `speed_grade` を外すか、新しいバージョンを公開する）。
+- index、`README.md`、index の項目の `speed_grade` は送らない（`README.md` は送らないが、通常の push と同じく検査はする）。index の項目に `speed_grade` があると、registry に届かず黙って消えるので、何も送らずに exit 3 にする（その項目から `speed_grade` を外すか、新しいバージョンを公開する）。
 - registry は次の場合に断る: バージョンが無い（404、exit 1）、yank 済み（403、exit 2）、そのプラットフォームがすでにある（409 `PLATFORM_EXISTS`、exit 3）、`bitstream_type` が既存のプラットフォームと違う（`BITSTREAM_TYPE_CONFLICT`、exit 3）。
 - 昇格（`custom-*` → `generic-*`）はしない。`--yes` は使えず（exit 2）、プロンプトも出さない。SDK の `board_override` との同時指定も exit 3。
 - 上位の参照（`simulation` など）を持つ manifest を足したときは、通常の push と同じく版の詳細を読んで確かめる。保存されていなければ exit 4 で、文言は `Added platforms to <ref>, but the registry did not store <file> for <platform>: ...`。プラットフォームは取り除けないので、yank ではなく、参照を外した新しいバージョンの公開を案内する。
