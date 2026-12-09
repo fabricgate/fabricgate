@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
 from fabricgate.models.common import (
     DesignName,
@@ -21,6 +22,9 @@ from fabricgate.models.common import (
 from fabricgate.models.platform_manifest import ShellDependency
 
 logger = logging.getLogger(__name__)
+
+# The host part stops at the first "/", "?" or "#", so an "@" in a path or query is accepted.
+_HTTP_LINK = r"^https?://[^\s/?#@\x00-\x1f\x7f]+([/?#][^\s\x00-\x1f\x7f]*)?$"
 
 
 class PlatformEntry(FabricGateModel):
@@ -53,9 +57,11 @@ class DesignIndex(FabricGateModel):
     license: SpdxExpression | None = None
     author: str | None = None
     # Shown as links (web UI, CLI), so only http(s): no javascript:, file: or data: URLs (#47).
-    repository: str | None = Field(default=None, pattern=r"^https?://\S+$")
-    docs: str | None = Field(default=None, pattern=r"^https?://\S+$")
-    tags: list[str] = Field(default_factory=list, max_length=10)
+    # No user name or password before the host, and no spaces or control characters anywhere.
+    repository: str | None = Field(default=None, pattern=_HTTP_LINK)
+    docs: str | None = Field(default=None, pattern=_HTTP_LINK)
+    # Each tag is checked for HTML markup and JavaScript, as summary is.
+    tags: list[Annotated[str, AfterValidator(reject_unsafe_html)]] = Field(default_factory=list, max_length=10)
     platforms: list[PlatformEntry] = Field(min_length=1)
 
     @field_validator("summary", mode="before")

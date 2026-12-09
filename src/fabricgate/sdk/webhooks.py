@@ -48,6 +48,9 @@ def webhook_create(
         Base URL for the registry API.
     """
     _validate_namespace_name(namespace)
+    # Checked first: urlparse drops tabs and newlines without a word.
+    if any(c.isspace() or ord(c) < 0x20 or ord(c) == 0x7F for c in url):
+        raise SDKError("Webhook URL must not contain spaces or control characters.", code=ExitKind.INVALID)
     try:
         parsed = urlparse(url)
         parsed.port  # noqa: B018 - raises ValueError for a port that is not a number in range
