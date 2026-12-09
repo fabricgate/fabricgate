@@ -3263,7 +3263,7 @@ def test_yank_single_version(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_yank_multi_version(monkeypatch: pytest.MonkeyPatch) -> None:
     """design_refに:なし + versionsリストで複数バージョンyank。"""
     monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
-    _patch_all_rc(monkeypatch, _YankFakeClient)
+    _patch_all_rc(monkeypatch, _batch_client([]))
 
     results = sdk_api.yank("alice/counter", ["0.9.0", "1.0.0"], reason="cve", registry="http://test")
     assert len(results) == 2
@@ -3344,7 +3344,7 @@ _LIFECYCLE_CALLS = {
 }
 
 
-@pytest.mark.parametrize("past", list(_LIFECYCLE_CALLS))
+@pytest.mark.parametrize("past", ["undeprecated"])
 @pytest.mark.parametrize(
     ("versions", "suffix"),
     [
@@ -3357,7 +3357,10 @@ _LIFECYCLE_CALLS = {
 def test_lifecycle_failure_names_the_versions_already_changed(
     monkeypatch: pytest.MonkeyPatch, past: str, versions: list[str], suffix: str
 ) -> None:
-    """The first failure stops the loop; the error says which versions were changed before it (#74)."""
+    """The first failure stops the loop; the error says which versions were changed before it (#74).
+
+    Only undeprecate still loops: yank and deprecate send several versions in one request.
+    """
     from fabricgate.client.registry_client import RegistryError
     from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
 
@@ -3390,6 +3393,177 @@ def test_lifecycle_failure_names_the_versions_already_changed(
     assert str(exc_info.value) == str(not_found) + suffix.format(past=past)
     assert exc_info.value.code == ExitKind.NOT_FOUND
     assert calls == versions[: versions.index("9.9.9") + 1]
+
+
+def _batch_client(
+    calls: list[tuple[object, ...]],
+    skipped: dict[str, dict[str, object]] | None = None,
+    *,
+    fail_batch: Exception | None = None,
+    fail_get: Exception | None = None,
+) -> type:
+    """A fake client whose batch calls report the versions in *skipped* as skipped, with that state on GET."""
+    from fabricgate.models.api.responses import BatchDeprecateResponse, BatchResultItem, BatchYankResponse
+
+    skipped = skipped or {}
+
+    def _items(versions: list[str], done: str) -> list[BatchResultItem]:
+        return [BatchResultItem(version=v, status="skipped" if v in skipped else done) for v in versions]
+
+    class _Batch(_YankFakeClient):
+        def yank_version(self, namespace, design, version, reason=""):
+            calls.append(("yank", version))
+            return super().yank_version(namespace, design, version, reason)
+
+        def deprecate_version(self, namespace, design, version, message="", successor=None):
+            calls.append(("deprecate", version))
+            return super().deprecate_version(namespace, design, version, message, successor)
+
+        def batch_yank_versions(self, namespace, design, versions, reason=""):
+            calls.append(("batch-yank", list(versions), reason))
+            if fail_batch is not None:
+                raise fail_batch
+            return BatchYankResponse(name=f"{namespace}/{design}", results=_items(versions, "yanked"))
+
+        def batch_deprecate_versions(self, namespace, design, versions, message="", successor=None):
+            calls.append(("batch-deprecate", list(versions), message, successor))
+            if fail_batch is not None:
+                raise fail_batch
+            return BatchDeprecateResponse(name=f"{namespace}/{design}", results=_items(versions, "deprecated"))
+
+        def get_version(self, namespace, design, version):
+            calls.append(("get", version))
+            if fail_get is not None:
+                raise fail_get
+            return VersionDetailResponse.model_validate(
+                {
+                    "name": f"{namespace}/{design}",
+                    "version": version,
+                    "platforms": [],
+                    "published_at": datetime(2026, 1, 1, tzinfo=UTC),
+                    **skipped[version],
+                }
+            )
+
+    return _Batch
+
+
+def test_yank_of_several_versions_is_one_batch_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls))
+
+    results = sdk_api.yank("alice/counter:0.9.0", ["1.0.0"], reason="cve", registry="http://test")
+
+    assert calls == [("batch-yank", ["0.9.0", "1.0.0"], "cve")]
+    assert [(r.version, r.status, r.yanked, r.yanked_reason) for r in results] == [
+        ("0.9.0", "yanked", True, "cve"),
+        ("1.0.0", "yanked", True, "cve"),
+    ]
+
+
+def test_deprecate_of_several_versions_is_one_batch_request(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls))
+
+    results = sdk_api.deprecate(
+        "alice/counter", ["0.9.0", "1.0.0"], message="old", successor="2.0.0", registry="http://test"
+    )
+
+    assert calls == [("batch-deprecate", ["0.9.0", "1.0.0"], "old", "2.0.0")]
+    assert [(r.version, r.status, r.deprecated, r.deprecation_message, r.successor) for r in results] == [
+        ("0.9.0", "deprecated", True, "old", "2.0.0"),
+        ("1.0.0", "deprecated", True, "old", "2.0.0"),
+    ]
+
+
+@pytest.mark.parametrize("operation", ["yank", "deprecate"])
+def test_one_version_given_twice_uses_the_single_request(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    """The batch request refuses duplicates, and one version needs no batch."""
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls))
+
+    if operation == "yank":
+        results = sdk_api.yank("alice/counter:1.0.0", ["1.0.0"], reason="bug", registry="http://test")
+    else:
+        results = sdk_api.deprecate("alice/counter:1.0.0", ["1.0.0"], message="old", registry="http://test")
+
+    assert calls == [(operation, "1.0.0")]
+    assert [(r.version, r.status) for r in results] == [("1.0.0", "yanked" if operation == "yank" else "deprecated")]
+
+
+def test_batch_yank_reads_back_a_skipped_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[object, ...]] = []
+    skipped = {"1.0.0": {"yanked": True, "yanked_reason": "earlier reason"}}
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls, skipped))
+
+    results = sdk_api.yank("alice/counter", ["0.9.0", "1.0.0", "1.1.0"], reason="cve", registry="http://test")
+
+    assert calls == [("batch-yank", ["0.9.0", "1.0.0", "1.1.0"], "cve"), ("get", "1.0.0")]
+    assert [(r.version, r.status, r.yanked_reason) for r in results] == [
+        ("0.9.0", "yanked", "cve"),
+        ("1.0.0", "skipped", "earlier reason"),
+        ("1.1.0", "yanked", "cve"),
+    ]
+
+
+def test_batch_deprecate_reads_back_a_skipped_version(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[tuple[object, ...]] = []
+    skipped = {"0.9.0": {"yanked": True}, "1.0.0": {"deprecated": True, "deprecation_message": "earlier"}}
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls, skipped))
+
+    results = sdk_api.deprecate("alice/counter", ["0.9.0", "1.0.0", "1.1.0"], message="old", registry="http://test")
+
+    assert calls[1:] == [("get", "0.9.0"), ("get", "1.0.0")]
+    assert [(r.version, r.status, r.deprecated, r.deprecation_message) for r in results] == [
+        ("0.9.0", "skipped", False, None),
+        ("1.0.0", "skipped", True, "earlier"),
+        ("1.1.0", "deprecated", True, "old"),
+    ]
+
+
+@pytest.mark.parametrize("past", ["yanked", "deprecated"])
+def test_failed_batch_request_names_no_version(monkeypatch: pytest.MonkeyPatch, past: str) -> None:
+    """The registry changes all versions of a batch or none, so the error has no '... before this error'."""
+    from fabricgate.client.registry_client import RegistryError
+    from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+
+    not_found = RegistryError(404, ErrorResponse(error=ErrorDetail(code="NOT_FOUND", message="Version not found")))
+    calls: list[tuple[object, ...]] = []
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls, fail_batch=not_found))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        _LIFECYCLE_CALLS[past](["1.0.0", "9.9.9"])
+    assert str(exc_info.value) == str(not_found)
+    assert exc_info.value.code == ExitKind.NOT_FOUND
+
+
+@pytest.mark.parametrize("past", ["yanked", "deprecated"])
+def test_failed_read_back_names_the_versions_the_batch_changed(monkeypatch: pytest.MonkeyPatch, past: str) -> None:
+    from fabricgate.client.registry_client import NetworkError
+
+    calls: list[tuple[object, ...]] = []
+    skipped: dict[str, dict[str, object]] = {"1.0.0": {}}
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client(calls, skipped, fail_get=NetworkError("Network error: timeout")))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        _LIFECYCLE_CALLS[past](["0.9.0", "1.0.0", "1.1.0"])
+    assert str(exc_info.value).endswith(f" (0.9.0, 1.1.0 were {past} before this error)")
+    assert exc_info.value.code == ExitKind.INFRA
+
+
+def test_undeprecate_results_say_undeprecated(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _YankFakeClient)
+
+    results = sdk_api.undeprecate("alice/counter", versions=["1.0.0", "1.1.0"], registry="http://test")
+    assert [r.status for r in results] == ["undeprecated", "undeprecated"]
 
 
 # ===========================================================================

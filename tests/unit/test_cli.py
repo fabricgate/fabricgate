@@ -2749,6 +2749,40 @@ def test_yank_not_found(monkeypatch) -> None:
     assert result.exit_code == 1
 
 
+def test_yank_shows_a_skipped_version(monkeypatch) -> None:
+    """A version the registry skipped is shown as such, with why when its state says."""
+    results = [
+        YankResult(name="alice/counter", version="0.9.0", yanked_reason="cve"),
+        YankResult(name="alice/counter", version="1.0.0", yanked_reason="earlier", status="skipped"),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.yank.sdk_api.yank", lambda *_a, **_kw: results)
+
+    result = CliRunner().invoke(main, ["yank", "alice/counter", "0.9.0", "1.0.0", "--reason", "cve"])
+    assert result.exit_code == 0, result.output
+    assert "  \u2713 yanked  alice/counter:0.9.0\n" in result.output
+    assert "  - skipped  alice/counter:1.0.0 (already yanked)\n" in result.output
+
+    result = CliRunner().invoke(main, ["--json", "yank", "alice/counter", "0.9.0", "1.0.0", "--reason", "cve"])
+    assert [item["status"] for item in json.loads(result.output)] == ["yanked", "skipped"]
+
+
+def test_deprecate_shows_a_skipped_version(monkeypatch) -> None:
+    results = [
+        DeprecateResult(name="alice/counter", version="0.9.0", deprecated=False, status="skipped"),
+        DeprecateResult(
+            name="alice/counter", version="1.0.0", deprecated=True, deprecation_message="earlier", status="skipped"
+        ),
+        DeprecateResult(name="alice/counter", version="1.1.0", deprecated=True, deprecation_message="old"),
+    ]
+    monkeypatch.setattr("fabricgate.cli.commands.deprecate.sdk_api.deprecate", lambda *_a, **_kw: results)
+
+    result = CliRunner().invoke(main, ["deprecate", "alice/counter", "0.9.0", "1.0.0", "1.1.0", "--message", "old"])
+    assert result.exit_code == 0, result.output
+    assert "  - skipped  alice/counter:0.9.0\n" in result.output
+    assert "  - skipped  alice/counter:1.0.0 (already deprecated)\n" in result.output
+    assert "  \u2713 deprecated  alice/counter:1.1.0\n" in result.output
+
+
 # ===========================================================================
 # CLI-DEPRECATE-001: deprecate command
 # ===========================================================================

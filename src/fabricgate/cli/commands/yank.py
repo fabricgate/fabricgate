@@ -42,6 +42,10 @@ def yank_cmd(
         else:
             click.echo("\n" + sanitize(f"Yanking {count} versions of {results[0].name} ..."))
         for r in results:
-            click.echo(sanitize(f"  \u2713 yanked  {r.name}:{r.version}"))
+            if r.status == "skipped":
+                why = " (already yanked)" if r.yanked else ""
+                click.echo(sanitize(f"  - skipped  {r.name}:{r.version}{why}"))
+            else:
+                click.echo(sanitize(f"  \u2713 yanked  {r.name}:{r.version}"))
         if reason:
             click.echo(f"  Reason: {sanitize(reason)}")

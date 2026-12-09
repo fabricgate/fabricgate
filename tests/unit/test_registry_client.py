@@ -16,7 +16,13 @@ import pytest
 from pydantic import BaseModel, ValidationError
 
 from fabricgate.client.registry_client import IncompatibleResponseError, NetworkError, RegistryClient, RegistryError
-from fabricgate.models.api.requests import ApiKeyCreateRequest, DeprecateRequest, YankRequest
+from fabricgate.models.api.requests import (
+    ApiKeyCreateRequest,
+    BatchDeprecateRequest,
+    BatchYankRequest,
+    DeprecateRequest,
+    YankRequest,
+)
 from fabricgate.models.api.responses import PlatformAddResponse
 
 _NOW = datetime.now(tz=UTC).isoformat()
@@ -718,6 +724,47 @@ class TestYankVersion:
 
         assert result.yanked is True
         assert sent == [YankRequest(reason="broken")]
+
+
+class TestBatchLifecycle:
+    """batch-yank / batch-deprecate: several versions in one request."""
+
+    def test_batch_yank_posts_versions_and_reason(self) -> None:
+        body = {
+            "name": "demo/blink",
+            "results": [{"version": "1.0.0", "status": "yanked"}, {"version": "1.1.0", "status": "skipped"}],
+        }
+        sent: list[BatchYankRequest] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "POST"
+            assert request.url.path == "/api/v1/namespaces/demo/designs/blink/batch-yank"
+            sent.append(_sent_body(request, BatchYankRequest))
+            return httpx2.Response(200, json=body, request=request)
+
+        client = _make_client(httpx2.MockTransport(handler))
+
+        result = client.batch_yank_versions("demo", "blink", ["1.0.0", "1.1.0"], reason="cve")
+
+        assert [(item.version, item.status) for item in result.results] == [("1.0.0", "yanked"), ("1.1.0", "skipped")]
+        assert sent == [BatchYankRequest(versions=["1.0.0", "1.1.0"], reason="cve")]
+
+    def test_batch_deprecate_posts_versions_message_and_successor(self) -> None:
+        body = {"name": "demo/blink", "results": [{"version": "1.0.0", "status": "deprecated"}]}
+        sent: list[BatchDeprecateRequest] = []
+
+        def handler(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "POST"
+            assert request.url.path == "/api/v1/namespaces/demo/designs/blink/batch-deprecate"
+            sent.append(_sent_body(request, BatchDeprecateRequest))
+            return httpx2.Response(200, json=body, request=request)
+
+        client = _make_client(httpx2.MockTransport(handler))
+
+        result = client.batch_deprecate_versions("demo", "blink", ["1.0.0"], message="old", successor="2.0.0")
+
+        assert result.results[0].status == "deprecated"
+        assert sent == [BatchDeprecateRequest(versions=["1.0.0"], deprecation_message="old", successor="2.0.0")]
 
 
 class TestDeprecateVersion:

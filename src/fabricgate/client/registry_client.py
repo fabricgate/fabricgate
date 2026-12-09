@@ -28,6 +28,8 @@ from fabricgate.models.api.responses import (
     ApiKeyListResponse,
     ArtifactUploadResponse,
     ArtifactUploadTicket,
+    BatchDeprecateResponse,
+    BatchYankResponse,
     DependenciesResponse,
     DeprecateResponse,
     DesignDetailResponse,
@@ -1269,6 +1271,40 @@ class RegistryClient:
             f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/versions/{_seg(version)}/deprecate",
         )
         return _parse(DeprecateResponse, resp)
+
+    def batch_yank_versions(
+        self,
+        namespace: str,
+        design: str,
+        versions: list[str],
+        reason: str = "",
+    ) -> BatchYankResponse:
+        """Yank several versions in one request: all of them change, or none."""
+        resp = self._request(
+            "POST",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/batch-yank",
+            json={"versions": versions, "reason": reason},
+        )
+        return _parse(BatchYankResponse, resp)
+
+    def batch_deprecate_versions(
+        self,
+        namespace: str,
+        design: str,
+        versions: list[str],
+        message: str = "",
+        successor: str | None = None,
+    ) -> BatchDeprecateResponse:
+        """Deprecate several versions in one request: all of them change, or none."""
+        body: dict[str, Any] = {"versions": versions, "deprecation_message": message}
+        if successor:
+            body["successor"] = successor
+        resp = self._request(
+            "POST",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/batch-deprecate",
+            json=body,
+        )
+        return _parse(BatchDeprecateResponse, resp)
 
     # ---- Namespace ----
 

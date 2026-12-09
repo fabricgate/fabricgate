@@ -1399,7 +1399,11 @@ fabricgate yank <design-ref> [<version>...] [--reason <text>]
 - `<design-ref>`: `namespace/design:version`（単一バージョン）または `namespace/design`（`<version>...` と組み合わせ）
 - `<version>...`: yank するバージョンを複数指定（最大 50）
 
-複数のバージョンは指定順に 1 つずつ処理し、最初の失敗で止まる。それより前のバージョンは変更済みのまま残るので、エラーメッセージの末尾にそれらを挙げる（例: `... (0.9.0 was yanked before this error)`）。終了コードは失敗した要求のもの。
+2 つ以上のバージョンは 1 回の要求（`POST .../designs/{design}/batch-yank`）でまとめて yank する。registry はこれを 1 つのトランザクションで処理するので、失敗したときはどのバージョンも変わらない。同じバージョンを 2 回書いても 1 つとして扱う。1 つだけのときは従来どおり `DELETE .../versions/{version}` を使う。
+
+registry が `skipped` と返したバージョンは変更されていない。CLI はその状態を `GET .../versions/{version}` で読み直して結果に入れ、`- skipped` の行で示す（yank 済みなら `(already yanked)` を付ける）。読み直しが失敗したときは、エラーメッセージの末尾に yank されたバージョンを挙げる（例: `... (0.9.0 was yanked before this error)`）。終了コードは失敗した要求のもの。
+
+`--json` は結果の配列を出す。各要素の `status` は `yanked` か `skipped`。
 
 **Options:**
 
@@ -1420,7 +1424,7 @@ $ fabricgate yank community/fft-accel 0.9.0 1.0.0 --reason "CVE-2026-0001"
 
 Yanking 2 versions of community/fft-accel ...
   ✓ yanked  community/fft-accel:0.9.0
-  ✓ yanked  community/fft-accel:1.0.0
+  - skipped  community/fft-accel:1.0.0 (already yanked)
   Reason: CVE-2026-0001
 ```
 
@@ -1442,7 +1446,9 @@ fabricgate deprecate <design-ref> [<version>...] --message <text> [--successor <
 fabricgate deprecate --undo <design-ref> [<version>...]
 ```
 
-複数バージョンの処理順と途中で失敗したときの扱いは yank（§3.12）と同じ。エラーメッセージの末尾には `(... were deprecated before this error)`（`--undo` では `undeprecated`）と書く。
+2 つ以上のバージョンの deprecate は、yank（§3.12）と同じく 1 回の要求（`POST .../designs/{design}/batch-deprecate`）でまとめる。skip されたバージョンの扱いも yank と同じで、すでに deprecated なら `(already deprecated)` を付ける。`--json` の `status` は `deprecated` か `skipped`（`--undo` では `undeprecated`）。
+
+`--undo` には一括の要求が無い。指定順に 1 つずつ処理し、最初の失敗で止まる。それより前のバージョンは変更済みのまま残るので、エラーメッセージの末尾に `(... were undeprecated before this error)` と書く。終了コードは失敗した要求のもの。
 
 `--successor` には同じ design の後継バージョン（`X.Y.Z`）を書く。API の `DeprecateRequest.successor` が SemVer のため、design-ref（`community/fft-accel:2.0.0`）は Invalid（3）になり、registry には何も送らない。
 

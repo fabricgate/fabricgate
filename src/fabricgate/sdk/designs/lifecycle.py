@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
+from typing import TypeVar
 
 from fabricgate.client.registry_client import RegistryClient
+from fabricgate.models.api.responses import BatchResultItem, VersionDetailResponse
 from fabricgate.models.cli import DeprecateResult, YankResult
 from fabricgate.sdk._helpers import (
     ExitKind,
@@ -34,6 +36,8 @@ def _parse_versions(design_ref: str, versions: list[str] | None, operation: str)
 
     for ver in version_list:
         _validate_semver(ver)
+    # A version given twice is one version: the batch requests refuse duplicates.
+    version_list = list(dict.fromkeys(version_list))
 
     if not version_list:
         raise SDKError("No versions specified.", code=ExitKind.INVALID)
@@ -48,8 +52,9 @@ def _parse_versions(design_ref: str, versions: list[str] | None, operation: str)
 def _name_done_versions(done: Sequence[YankResult | DeprecateResult], past: str) -> Iterator[None]:
     """On an SDKError, add the versions in *done* (already *past*, e.g. "yanked") to its message.
 
-    Versions are processed one by one and the first failure stops the loop, so the
-    earlier ones stay changed on the registry even though the command fails.
+    One by one, the first failure stops the loop and the earlier versions stay changed.
+    A batch request changes all of its versions or none, but reading back a skipped
+    version comes after it, so a failure there leaves the batch's changes in place.
     """
     try:
         yield
@@ -59,6 +64,32 @@ def _name_done_versions(done: Sequence[YankResult | DeprecateResult], past: str)
         versions = ", ".join(r.version for r in done)
         verb = "was" if len(done) == 1 else "were"
         raise SDKError(f"{exc} ({versions} {verb} {past} before this error)", code=exc.code) from exc
+
+
+_R = TypeVar("_R", YankResult, DeprecateResult)
+
+
+def _batch_results(
+    client: RegistryClient,
+    namespace: str,
+    design: str,
+    items: Sequence[BatchResultItem],
+    done: list[_R],
+    changed: Callable[[str], _R],
+    skipped: Callable[[VersionDetailResponse], _R],
+) -> list[_R]:
+    """The results of a batch request, in its order, with each skipped version's state read back.
+
+    The changed versions go into *done* before anything is read, so that an error while
+    reading names them (:func:`_name_done_versions`).
+    """
+    done.extend(changed(item.version) for item in items if item.status != "skipped")
+    return [
+        skipped(client.get_version(namespace, design, item.version))
+        if item.status == "skipped"
+        else changed(item.version)
+        for item in items
+    ]
 
 
 def yank(
@@ -84,7 +115,9 @@ def yank(
     Returns
     -------
     list[YankResult]
-        Results for each yanked version.
+        One result per version. Two or more versions are yanked with one request, so
+        either all of them change or none; a version the registry skipped has
+        ``status="skipped"`` and its state read back.
     """
     token = _require_token(registry)
 
@@ -96,6 +129,23 @@ def yank(
         _registry_errors(),
         RegistryClient(base_url=registry, token=token) as client,
     ):
+        if len(version_list) > 1:
+            batch = client.batch_yank_versions(namespace, design, version_list, reason)
+            return _batch_results(
+                client,
+                namespace,
+                design,
+                batch.results,
+                results,
+                changed=lambda ver: YankResult(name=batch.name, version=ver, yanked_reason=reason),
+                skipped=lambda d: YankResult(
+                    name=batch.name,
+                    version=d.version,
+                    yanked=d.yanked,
+                    yanked_reason=d.yanked_reason or "",
+                    status="skipped",
+                ),
+            )
         for ver in version_list:
             resp = client.yank_version(namespace, design, ver, reason)
             results.append(
@@ -118,7 +168,10 @@ def deprecate(
     successor: str | None = None,
     registry: str = "https://registry.fabricgate.dev/api/v1",
 ) -> list[DeprecateResult]:
-    """Set one or more versions to deprecated state."""
+    """Set one or more versions to deprecated state.
+
+    Two or more versions are deprecated with one request, as in :func:`yank`.
+    """
     token = _require_token(registry)
 
     if not message.strip():
@@ -142,6 +195,28 @@ def deprecate(
         _registry_errors(),
         RegistryClient(base_url=registry, token=token) as client,
     ):
+        if len(version_list) > 1:
+            batch = client.batch_deprecate_versions(
+                namespace, design, version_list, message=message, successor=successor
+            )
+            return _batch_results(
+                client,
+                namespace,
+                design,
+                batch.results,
+                results,
+                changed=lambda ver: DeprecateResult(
+                    name=batch.name, version=ver, deprecated=True, deprecation_message=message, successor=successor
+                ),
+                skipped=lambda d: DeprecateResult(
+                    name=batch.name,
+                    version=d.version,
+                    deprecated=d.deprecated,
+                    deprecation_message=d.deprecation_message,
+                    successor=d.successor,
+                    status="skipped",
+                ),
+            )
         for ver in version_list:
             resp = client.deprecate_version(
                 namespace,
@@ -189,6 +264,7 @@ def undeprecate(
                     deprecated=resp.deprecated,
                     deprecation_message=resp.deprecation_message,
                     successor=resp.successor,
+                    status="undeprecated",
                 )
             )
 
