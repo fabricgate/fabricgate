@@ -1435,6 +1435,7 @@ Yanking 2 versions of community/fft-accel ...
 - 1: Design / version not found
 - 2: Permission error（未認証 / 401 / 403）
 - 3: Invalid（不正な design-ref / semver、バージョン未指定、50 バージョン超）
+- 3: 2 つ以上のバージョンの一括の要求で、応答が送ったバージョンをちょうど 1 回ずつ挙げていない（要求は適用された可能性がある）
 - 4: Network error / server 5xx
 
 ---
@@ -1477,6 +1478,7 @@ Undeprecating community/fft-accel:1.0.0 ...
 - 1: Design / version not found
 - 2: Permission error（未認証 / 401 / 403）
 - 3: Invalid（不正な design-ref / semver / `--successor`、50 バージョン超）
+- 3: 2 つ以上のバージョンの一括の要求で、応答が送ったバージョンをちょうど 1 回ずつ挙げていない（要求は適用された可能性がある）
 - 4: Network error / server 5xx
 
 > 注: `--message` の省略（空白だけの値も含む）、`--undo` と `--message` / `--successor` の同時指定は Click の usage error（exit 2）になる。これは終了コード標準（意味論カテゴリ）とは別レイヤーの引数エラーである。SDK の `deprecate()` を空の `message` で呼んだ場合は Invalid（3）になる。

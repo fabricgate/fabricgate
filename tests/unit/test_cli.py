@@ -2783,6 +2783,38 @@ def test_deprecate_shows_a_skipped_version(monkeypatch) -> None:
     assert "  \u2713 deprecated  alice/counter:1.1.0\n" in result.output
 
 
+@pytest.mark.parametrize(
+    ("args", "status"),
+    [
+        (["yank", "alice/counter", "0.9.0", "1.0.0", "--reason", "cve"], "yanked"),
+        (["deprecate", "alice/counter", "0.9.0", "1.0.0", "--message", "old"], "deprecated"),
+    ],
+    ids=["yank", "deprecate"],
+)
+def test_lifecycle_reports_a_short_batch_response(monkeypatch, args: list[str], status: str) -> None:
+    """#328: a batch response that leaves out a version sent is an error, not an IndexError or a shorter list."""
+    import fabricgate.sdk.designs.lifecycle as lifecycle
+
+    body = {"name": "alice/counter", "results": [{"version": "0.9.0", "status": status}]}
+
+    class _Client(RegistryClient):
+        def __init__(self, base_url: str, **kwargs) -> None:
+            super().__init__(base_url=base_url, **kwargs)
+            self._client.close()
+            self._client = httpx2.Client(
+                base_url=base_url, transport=httpx2.MockTransport(lambda r: httpx2.Response(200, json=body))
+            )
+
+    monkeypatch.setattr(lifecycle, "RegistryClient", _Client)
+    monkeypatch.setattr(lifecycle, "_require_token", lambda _registry: "tok")
+
+    result = CliRunner().invoke(main, args, env=_CLOSED)
+    assert result.exit_code == 3, result.output
+    assert result.exception is None or isinstance(result.exception, SystemExit)
+    assert "does not list each version sent exactly once (missing: 1.0.0)" in result.stderr
+    assert "The request may have been applied" in result.stderr
+
+
 def test_lifecycle_prints_what_was_set_only_when_a_version_changed(monkeypatch) -> None:
     """When the registry skipped every version, nothing was set, so no Reason / Message / Successor line."""
     yanked = [

@@ -766,6 +766,46 @@ class TestBatchLifecycle:
         assert result.results[0].status == "deprecated"
         assert sent == [BatchDeprecateRequest(versions=["1.0.0"], deprecation_message="old", successor="2.0.0")]
 
+    @pytest.mark.parametrize(
+        ("listed", "problem"),
+        [
+            (["1.0.0"], "missing: 1.1.0"),
+            ([], "missing: 1.0.0, 1.1.0"),
+            (["1.0.0", "1.1.0", "1.0.0"], "listed more than once: 1.0.0"),
+            (["1.0.0", "1.1.0", "2.0.0"], "not sent: 2.0.0"),
+        ],
+        ids=["short", "empty", "duplicate", "extra"],
+    )
+    @pytest.mark.parametrize("operation", ["yank", "deprecate"])
+    def test_batch_response_must_list_each_version_sent_once(
+        self, operation: str, listed: list[str], problem: str
+    ) -> None:
+        """#328: a result that is missing, repeated or not asked for is an error, not a silently shorter list."""
+        status = "yanked" if operation == "yank" else "deprecated"
+        body = {"name": "demo/blink", "results": [{"version": v, "status": status} for v in listed]}
+        client = _make_client(httpx2.MockTransport(lambda request: httpx2.Response(200, json=body, request=request)))
+
+        with pytest.raises(IncompatibleResponseError) as exc_info:
+            if operation == "yank":
+                client.batch_yank_versions("demo", "blink", ["1.0.0", "1.1.0"], reason="cve")
+            else:
+                client.batch_deprecate_versions("demo", "blink", ["1.0.0", "1.1.0"], message="old")
+        message = str(exc_info.value)
+        assert f"batch-{operation} response does not list each version sent exactly once" in message
+        assert problem in message
+        assert "The request may have been applied" in message
+
+    def test_batch_response_may_list_the_versions_in_another_order(self) -> None:
+        body = {
+            "name": "demo/blink",
+            "results": [{"version": "1.1.0", "status": "yanked"}, {"version": "1.0.0", "status": "skipped"}],
+        }
+        client = _make_client(httpx2.MockTransport(lambda request: httpx2.Response(200, json=body, request=request)))
+
+        result = client.batch_yank_versions("demo", "blink", ["1.0.0", "1.1.0"])
+
+        assert [item.version for item in result.results] == ["1.1.0", "1.0.0"]
+
 
 class TestDeprecateVersion:
     def test_returns_deprecate_response(self) -> None:
