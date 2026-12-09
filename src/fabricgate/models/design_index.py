@@ -24,7 +24,10 @@ from fabricgate.models.platform_manifest import ShellDependency
 logger = logging.getLogger(__name__)
 
 # The host part stops at the first "/", "?" or "#", so an "@" in a path or query is accepted.
-_HTTP_LINK = r"^https?://[^\s/?#@\x00-\x1f\x7f]+([/?#][^\s\x00-\x1f\x7f]*)?$"
+# Whitespace is spelled out, not \s, which differs between pydantic (Rust regex) and JavaScript: this is the
+# union of the two, without the ASCII control characters listed beside it (#328).
+_SPACE = r" \u0085\u00A0\u1680\u2000-\u200A\u2028\u2029\u202F\u205F\u3000\uFEFF"
+_HTTP_LINK = rf"^https?://[^{_SPACE}/?#@\x00-\x1f\x7f]+([/?#][^{_SPACE}\x00-\x1f\x7f]*)?$"
 
 
 class PlatformEntry(FabricGateModel):

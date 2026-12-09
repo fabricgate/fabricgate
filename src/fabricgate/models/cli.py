@@ -274,7 +274,9 @@ class DeprecateResult(FabricGateModel):
     """One version in the return value of ``fabricgate.deprecate()`` or ``fabricgate.undeprecate()``.
 
     ``status`` is ``skipped`` when the registry left the version as it was; the other
-    fields then hold the version's state, read back from the registry.
+    fields then hold the version's state, read back from the registry. ``yanked`` is known
+    only from that read: the deprecate and undeprecate responses do not carry it, so it is
+    ``None`` in the other results.
     """
 
     name: DesignName
@@ -283,6 +285,7 @@ class DeprecateResult(FabricGateModel):
     deprecation_message: str | None = None
     successor: str | None = None
     status: Literal["deprecated", "undeprecated", "skipped"] = "deprecated"
+    yanked: bool | None = None
 
 
 class LicenseCheckToolReq(FabricGateModel):

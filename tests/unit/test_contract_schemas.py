@@ -236,3 +236,18 @@ def test_board_db_rejects_a_device_family_that_is_not_in_board_id_form(family: s
     data["boards"][0]["device_family"] = family
     errors = list(Draft202012Validator(_schema("board-db.schema.json")).iter_errors(data))
     assert errors
+
+
+@pytest.mark.parametrize("field", ["repository", "docs"])
+def test_design_index_link_pattern_matches_the_model(field: str) -> None:
+    """#328: the schema's pattern is the model's, whitespace spelled out so pydantic and JavaScript agree."""
+    from fabricgate.models.design_index import DesignIndex
+
+    model_pattern = DesignIndex.model_fields[field].metadata
+    schema = _schema("design-index.schema.json")["properties"][field]["anyOf"][0]
+    assert [m.pattern for m in model_pattern if getattr(m, "pattern", None)] == [schema["pattern"]]
+    assert "\\s" not in schema["pattern"]
+    validator = Draft202012Validator(_schema("design-index.schema.json"))
+    good = _yaml(FIXTURES / "sample_index.yaml")
+    for url in ("https://example.com/a\ufeffb", "https://example.com/a\x85b"):
+        assert not validator.is_valid({**good, field: url})

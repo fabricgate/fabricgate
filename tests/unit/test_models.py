@@ -485,6 +485,10 @@ class TestDesignIndex:
             "https:///x",
             "https://example.com/a\x01b",
             "https://exa\x7fmple.com/",
+            "https://exa\ufeffmple.com/",  # in \s of JavaScript only (#328)
+            "https://example.com/a\ufeffb",
+            "https://example.com/a\x85b",  # in \s of pydantic only (#328)
+            "https://exa\x85mple.com/",
         ],
     )
     def test_non_http_links_rejected(self, field: str, url: str):
@@ -622,6 +626,43 @@ def test_free_text_rejects_unsafe_html(model: str, field: str, base: dict[str, o
     assert getattr(cls.model_validate({**base, field: "fine text, v < 2.0"}), field) == "fine text, v < 2.0"
     with pytest.raises(ValidationError, match="HTML tags and unsafe content"):
         cls.model_validate({**base, field: "<b>bold</b>"})
+
+
+@pytest.mark.parametrize("text", ["online=false in 1.0.0", "ONLINE =", "once=", "only=", "ongoing = true"])
+def test_reject_unsafe_html_allows_ordinary_words_before_equals(text: str) -> None:
+    """A few ordinary words that start with "on" are not refused before "=" (#328)."""
+    from fabricgate.models.common import reject_unsafe_html
+
+    assert reject_unsafe_html(text) == text
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "onclick=",
+        "ononline=",
+        "onlinex=",
+        "onbeforecopy=",
+        '" onbeforecopy=alert(1) x="',
+        "online=false onclick=alert(1)",
+        "on\u017fet=",  # U+017F folds to "s" without re.ASCII
+        "onl\u0131ne=",
+        "ONL\u0130NE =",
+        "online\u00a0=",
+    ],
+)
+def test_reject_unsafe_html_refuses_other_on_attributes(text: str) -> None:
+    from fabricgate.models.common import reject_unsafe_html
+
+    with pytest.raises(ValueError, match="HTML tags and unsafe content"):
+        reject_unsafe_html(text)
+
+
+def test_yank_reason_and_tags_take_online_equals() -> None:
+    from fabricgate.models.api.requests import YankRequest
+
+    assert YankRequest.model_validate({"reason": "online=false in 1.0.0"}).reason == "online=false in 1.0.0"
+    assert DesignIndex.model_validate({**_minimal_index_data(), "tags": ["online=true"]}).tags == ["online=true"]
 
 
 def test_design_index_author_takes_a_name_with_an_email() -> None:

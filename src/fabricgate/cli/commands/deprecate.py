@@ -67,7 +67,8 @@ def deprecate_cmd(
     marker = "undeprecated" if undo else "deprecated"
     for result in results:
         if result.status == "skipped":
-            why = " (already deprecated)" if result.deprecated else ""
+            reasons = [why for why, on in (("yanked", result.yanked), ("already deprecated", result.deprecated)) if on]
+            why = f" ({', '.join(reasons)})" if reasons else ""
             click.echo(sanitize(f"  - skipped  {result.name}:{result.version}{why}"))
         else:
             click.echo(sanitize(f"  ✓ {marker}  {result.name}:{result.version}"))

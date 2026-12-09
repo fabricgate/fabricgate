@@ -9,6 +9,7 @@ import logging
 import re
 import ssl
 import traceback
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
@@ -29,6 +30,7 @@ from fabricgate.models.api.responses import (
     ArtifactUploadResponse,
     ArtifactUploadTicket,
     BatchDeprecateResponse,
+    BatchResultItem,
     BatchYankResponse,
     DependenciesResponse,
     DeprecateResponse,
@@ -246,6 +248,27 @@ def _incompatible_response(resp: httpx2.Response, expected: str, detail: str) ->
     return IncompatibleResponseError(
         f"The registry's response (HTTP {resp.status_code}, {len(resp.content)} bytes) "
         f"does not match {expected}: {detail}. Is fabricgate up to date?"
+    )
+
+
+def _check_batch_results(what: str, sent: list[str], results: list[BatchResultItem]) -> None:
+    """Raise unless *results* names each version in *sent* exactly once, in any order (#328)."""
+    got = Counter(item.version for item in results)
+    if got == Counter(sent):
+        return
+    problems = [
+        f"{label}: {', '.join(versions)}"
+        for label, versions in (
+            ("missing", [v for v in sent if v not in got]),
+            ("not sent", [v for v in got if v not in sent]),
+            ("listed more than once", [v for v, n in got.items() if n > 1]),
+        )
+        if versions
+    ]
+    raise IncompatibleResponseError(
+        f"The registry's {what} response does not list each version sent exactly once "
+        f"({'; '.join(problems) or f'{len(results)} results for {len(sent)} versions'}). "
+        "The request may have been applied: check the state of each version before retrying."
     )
 
 
@@ -1285,7 +1308,9 @@ class RegistryClient:
             f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/batch-yank",
             json={"versions": versions, "reason": reason},
         )
-        return _parse(BatchYankResponse, resp)
+        batch = _parse(BatchYankResponse, resp)
+        _check_batch_results("batch-yank", versions, batch.results)
+        return batch
 
     def batch_deprecate_versions(
         self,
@@ -1304,7 +1329,9 @@ class RegistryClient:
             f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/batch-deprecate",
             json=body,
         )
-        return _parse(BatchDeprecateResponse, resp)
+        batch = _parse(BatchDeprecateResponse, resp)
+        _check_batch_results("batch-deprecate", versions, batch.results)
+        return batch
 
     # ---- Namespace ----
 
