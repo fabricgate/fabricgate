@@ -427,7 +427,7 @@ $ fabricgate build ./gowin-20k --npq ./gowin-20k/base.npq --output ./blink --app
 $ fabricgate push ./blink/
 ```
 
-index が無い（`fabricgate-index.yaml` も `.yml` も無い）場合は、何も尋ねず何も書かずに exit 1（`Nothing to append to: ...`）。index が push の検証を通らない、またはシンボリックリンクの場合は exit 3。どちらも、HWH や `.npq` を読む前、何かを尋ねる前に終わる。
+index が無い（`fabricgate-index.yaml` も `.yml` も無い）場合は、何も尋ねず何も書かずに exit 1（`Nothing to append to: ...`）。index が Design Index の検証を通らない、またはシンボリックリンクの場合は exit 3、読めない場合は exit 4。どちらも、HWH や `.npq` を読む前、何かを尋ねる前に終わる。
 
 **シンボリックリンク:** コピー元（HWH・`.npq`・ビットストリーム・`--simulation`・`--notebook`）がシンボリックリンクか通常ファイルでない場合、また書き出し先（index・manifest・コピー先）がシンボリックリンクか、シンボリックリンクのディレクトリを通って出力先の外に解決される場合は、何も書かずに exit 3 で終わる。リンク先をコピーすると、push 自身が読まないファイルがプロジェクトに入るため。`--dry-run` でも同じ。
 
@@ -492,7 +492,7 @@ Run `fabricgate push ./my-design/` to publish.
 - 0: 生成成功
 - 1: HWH ファイルが見つからない / HWH パース失敗 / 非 TTY で複数 HWH が見つかり `--hwh` 未指定 / Board DB 未登録ボードの確認プロンプトを中断 / 正しいデザイン名か SemVer のバージョンが入力されないまま入力が終わった / `--append` で index が無い・index に同じプラットフォームがすでにある
 - 3: Board DB のスキーマ・YAML 検証失敗 / 生成した index か manifest が push の検証を通らない / コピー元か書き出し先がシンボリックリンク（何も書かない） / `--append` で既存の index が push の検証を通らない・シンボリックリンク
-- 4: Board DB のファイル I/O 失敗 / 生成先ディレクトリへの書き込み・HWH のコピー失敗（infrastructure）
+- 4: Board DB のファイル I/O 失敗 / 生成先ディレクトリへの書き込み・HWH のコピー失敗（infrastructure） / `--append` で既存の index を読めない
 
 ---
 
