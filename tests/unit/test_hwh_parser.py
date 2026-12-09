@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -1593,6 +1594,8 @@ class TestBuildAppend:
         files = collect_artifacts(tmp_path / "out", index)
         assert "platform:tangnano9k/nanopynq:manifest" in files
         assert "platform:tangnano20k/nanopynq:manifest" in files
+        # Nothing is asked, so no blank line is left for the questions.
+        assert "\n\n\nGenerated:" not in result.output
 
     def test_append_keeps_hand_written_index_fields(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         assert _invoke_npq_build(tmp_path, monkeypatch, _write_npq(tmp_path / "g9"), "--output", "out").exit_code == 0
@@ -1690,6 +1693,21 @@ class TestBuildAppend:
         data = yaml.safe_load(yml.read_text())
         assert [entry["platform"] for entry in data["platforms"]] == ["tangnano9k/nanopynq", "tangnano20k/nanopynq"]
         assert not (tmp_path / "out" / "fabricgate-index.yaml").exists()
+
+    @pytest.mark.skipif(os.geteuid() == 0, reason="root can look into any folder")
+    def test_append_unreadable_output_exits_4(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "g9")
+        out = tmp_path / "out"
+        out.mkdir()
+        out.chmod(0o600)  # no search permission: the index cannot even be looked up
+        monkeypatch.chdir(tmp_path)
+        try:
+            result = _append_npq(npq)
+        finally:
+            out.chmod(0o700)
+
+        assert result.exit_code == 4, result.output
+        assert "Cannot read the design index" in result.output
 
     def test_append_index_symlink_exits_3(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         """A dangling link is not "no index": push refuses it as a link, and so does --append."""

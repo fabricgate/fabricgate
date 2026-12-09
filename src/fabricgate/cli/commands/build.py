@@ -330,13 +330,15 @@ def _read_index_to_append(out_root: Path) -> tuple[Path, dict[str, Any]]:
     """Return the path and the parsed YAML of the design index in *out_root* that ``--append`` adds to."""
     # A symlink counts as there, as push counts it, so that it is refused below (exit 3) rather than missing.
     candidates = [out_root / name for name in ("fabricgate-index.yaml", "fabricgate-index.yml")]
-    if not any(path.is_symlink() or path.exists() for path in candidates):
-        click.echo(
-            f"Error: Nothing to append to: no fabricgate-index.yaml in {out_root}. Run build without --append first.",
-            err=True,
-        )
-        exit_with(FailureKind.GENERIC)
     try:
+        # Inside the try: looking a file up in a folder without search permission raises.
+        if not any(path.is_symlink() or path.exists() for path in candidates):
+            click.echo(
+                f"Error: Nothing to append to: no fabricgate-index.yaml in {out_root}. "
+                "Run build without --append first.",
+                err=True,
+            )
+            exit_with(FailureKind.GENERIC)
         _index, index_path = load_design_index(out_root)
         # The file itself rather than the model, so that its fields and their order stay as they are.
         data = load_yaml(index_path.read_text(encoding="utf-8"))
@@ -408,7 +410,8 @@ def _build_nanopynq(
     entry = _load_board_db().lookup(board)
     click.echo(f"  board: {sanitize(board)}, bitstream: {bitstream_file}")
 
-    click.echo("")
+    if append_to is None:  # --append asks nothing here
+        click.echo("")
     design_name, version, runtime, description, tag_list = _prompt_design(
         namespace, semver, tags, runtime="nanopynq", known=_known_design(append_to)
     )
