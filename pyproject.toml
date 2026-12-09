@@ -33,7 +33,7 @@ dependencies = [
   # below and re-locks to it on the runner. The test-newest job runs the version pinned in ci.yaml; a pull
   # request that widens the range or takes a newer release raises that pin, and merges only when the tests pass on it.
   # httpx2 requires the httpcore2 of its own version, so this limits httpx2 to the same range.
-  "httpcore2>=2.16.2,<2.18",
+  "httpcore2>=2.16.2,<2.19",
   "keyring>=25.0",
   "pydantic>=2.8",
   "pydantic-settings>=2.14.2",     # security: GHSA-4xgf-cpjx-pc3j
