@@ -7,6 +7,7 @@ import shutil
 import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import click
 import yaml
@@ -15,10 +16,10 @@ from pydantic import TypeAdapter, ValidationError
 from fabricgate.cli.exit_codes import exit_with
 from fabricgate.cli.formatting import sanitize, sanitize_lines
 from fabricgate.client.errors import FailureKind
-from fabricgate.client.publisher import MAX_NPQ_BYTES, PublishError, check_npq
+from fabricgate.client.publisher import MAX_NPQ_BYTES, PublishError, check_npq, load_design_index
 from fabricgate.client.validator import contained_file_problem, is_single_filename, sha256_hex
 from fabricgate.models.board_db import BoardDb
-from fabricgate.models.common import DesignName, SemVer
+from fabricgate.models.common import DesignName, SemVer, load_yaml
 from fabricgate.models.declarative_ui import MAX_UI_BYTES, parse_declarative_ui_bytes
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import Interface, parse_platform_manifest
@@ -252,6 +253,11 @@ def _render_stubs(inputs: _BuildInputs) -> tuple[str, str]:
     type=click.Path(exists=True, dir_okay=False, path_type=Path),
     help="With --npq: a declarative UI document (.fgui.json) to publish with the platform.",
 )
+@click.option(
+    "--append",
+    is_flag=True,
+    help="Add the platform to the fabricgate-index.yaml already in --output, taking its name and version.",
+)
 def build_cmd(
     directory: Path,
     namespace: str | None,
@@ -264,8 +270,17 @@ def build_cmd(
     simulation_path: Path | None,
     notebook_path: Path | None,
     ui_path: Path | None,
+    append: bool,
 ) -> None:
     """Generate Platform Manifest and Design Index from a Vivado HWH file or a nanopynq .npq file."""
+    append_dir: Path | None = None
+    if append:
+        if output_dir is None:
+            raise click.UsageError("--append needs --output: the folder whose fabricgate-index.yaml to add to")
+        for option, value in (("--namespace", namespace), ("--version", semver), ("--tags", tags)):
+            if value is not None:
+                raise click.UsageError(f"{option} cannot be used with --append: the index already has it")
+        append_dir = output_dir
     if npq_path is not None:
         if hwh_path_opt is not None:
             raise click.UsageError("--npq and --hwh cannot be used together")
@@ -279,6 +294,8 @@ def build_cmd(
             tags=tags,
             output_dir=output_dir,
             dry_run=dry_run,
+            # Read before anything is asked or read, so a missing or broken index stops the build first.
+            append_to=_read_index_to_append(append_dir) if append_dir is not None else None,
         )
         return
     if simulation_path is not None:
@@ -287,8 +304,13 @@ def build_cmd(
         raise click.UsageError("--notebook needs --npq: only a nanopynq platform has a notebook")
     if ui_path is not None:
         raise click.UsageError("--ui needs --npq: only a nanopynq platform has a ui")
-    inputs = _collect_inputs(directory, hwh_path_opt, namespace=namespace, semver=semver, tags=tags)
+    append_to = _read_index_to_append(append_dir) if append_dir is not None else None
+    inputs = _collect_inputs(
+        directory, hwh_path_opt, namespace=namespace, semver=semver, tags=tags, known=_known_design(append_to)
+    )
     index_yaml, manifest_yaml = _render_stubs(inputs)
+    if append_to is not None:
+        index_yaml = _append_platform(*append_to, inputs.platform_id)
     _check_pushable(index_yaml, manifest_yaml)
     copies = {_HWH_FILE: inputs.hwh_path} if inputs.runtime == _HWH_RUNTIME else {}
     _write_outputs(
@@ -300,6 +322,49 @@ def build_cmd(
         missing_bitstream=_BITSTREAM_FILE,
         output_dir=output_dir,
         dry_run=dry_run,
+        existing_index=append_to[0] if append_to is not None else None,
+    )
+
+
+def _read_index_to_append(out_root: Path) -> tuple[Path, dict[str, Any]]:
+    """Return the path and the parsed YAML of the design index in *out_root* that ``--append`` adds to."""
+    # A symlink counts as there, as push counts it, so that it is refused below (exit 3) rather than missing.
+    candidates = [out_root / name for name in ("fabricgate-index.yaml", "fabricgate-index.yml")]
+    try:
+        # Inside the try: looking a file up in a folder without search permission raises.
+        if not any(path.is_symlink() or path.exists() for path in candidates):
+            click.echo(
+                f"Error: Nothing to append to: no fabricgate-index.yaml in {out_root}. "
+                "Run build without --append first.",
+                err=True,
+            )
+            exit_with(FailureKind.GENERIC)
+        _index, index_path = load_design_index(out_root)
+        # The file itself rather than the model, so that its fields and their order stay as they are.
+        data = load_yaml(index_path.read_text(encoding="utf-8"))
+    except (PublishError, ValueError, yaml.YAMLError) as exc:  # ValidationError, or a file that is not UTF-8
+        click.echo(sanitize_lines(f"Error: Invalid design index: {exc}"), err=True)
+        exit_with(FailureKind.INVALID)
+    except OSError as exc:
+        click.echo(f"Error: Cannot read the design index: {exc}", err=True)
+        exit_with(FailureKind.INFRA)
+    return index_path, data
+
+
+def _known_design(append_to: tuple[Path, dict[str, Any]] | None) -> tuple[str, str] | None:
+    """``(design_name, version)`` of the index ``--append`` adds to, or None."""
+    return None if append_to is None else (str(append_to[1]["name"]), str(append_to[1]["version"]))
+
+
+def _append_platform(index_path: Path, index_data: dict[str, Any], platform_id: str) -> str:
+    """Return the index YAML with *platform_id* added last; exit 1 when the index already lists it."""
+    if any(entry.get("platform") == platform_id for entry in index_data["platforms"]):
+        click.echo(f"Error: {platform_id} is already in {index_path}", err=True)
+        exit_with(FailureKind.GENERIC)
+    entry = {"platform": platform_id, "digest": "sha256:" + "a" * 64}
+    # Comments in the file are not kept: safe_dump writes the data only.
+    return yaml.safe_dump(
+        {**index_data, "platforms": [*index_data["platforms"], entry]}, sort_keys=False, allow_unicode=True
     )
 
 
@@ -314,8 +379,12 @@ def _build_nanopynq(
     tags: str | None,
     output_dir: Path | None,
     dry_run: bool,
+    append_to: tuple[Path, dict[str, Any]] | None = None,
 ) -> None:
-    """Build a nanopynq platform: board and bitstream come from the .npq, which sits next to the bitstream."""
+    """Build a nanopynq platform: board and bitstream come from the .npq, which sits next to the bitstream.
+
+    *append_to* is the ``(path, data)`` of an index to add the platform to (``--append``).
+    """
     if ui_path is not None:
         _check_ui_file(ui_path)
     board, bitstream_file = _read_npq_target(npq_path)
@@ -341,8 +410,11 @@ def _build_nanopynq(
     entry = _load_board_db().lookup(board)
     click.echo(f"  board: {sanitize(board)}, bitstream: {bitstream_file}")
 
-    click.echo("")
-    design_name, version, runtime, description, tag_list = _prompt_design(namespace, semver, tags, runtime="nanopynq")
+    if append_to is None:  # --append asks nothing here
+        click.echo("")
+    design_name, version, runtime, description, tag_list = _prompt_design(
+        namespace, semver, tags, runtime="nanopynq", known=_known_design(append_to)
+    )
     manifest_yaml = _make_manifest_stub(
         runtime=runtime,
         board=board,
@@ -360,6 +432,8 @@ def _build_nanopynq(
     index_yaml = _make_index_stub(
         design_name=design_name, version=version, summary=description, tags=tag_list, platform_id=platform_id
     )
+    if append_to is not None:
+        index_yaml = _append_platform(*append_to, platform_id)
     _check_pushable(index_yaml, manifest_yaml)
     _write_outputs(
         design_name,
@@ -378,6 +452,7 @@ def _build_nanopynq(
         missing_bitstream=None,
         output_dir=output_dir,
         dry_run=dry_run,
+        existing_index=append_to[0] if append_to is not None else None,
     )
 
 
@@ -451,6 +526,7 @@ def _collect_inputs(
     namespace: str | None,
     semver: str | None,
     tags: str | None,
+    known: tuple[str, str] | None = None,
 ) -> _BuildInputs:
     hwh_path = _select_hwh(directory, hwh_path_opt)
     hwh_info = _parse_hwh_and_report(hwh_path)
@@ -458,7 +534,9 @@ def _collect_inputs(
 
     # --- Interactive inputs ---
     click.echo("")
-    design_name, version, runtime, description, tag_list = _prompt_design(namespace, semver, tags, runtime=None)
+    design_name, version, runtime, description, tag_list = _prompt_design(
+        namespace, semver, tags, runtime=None, known=known
+    )
 
     return _BuildInputs(
         hwh_path=hwh_path,
@@ -474,9 +552,21 @@ def _collect_inputs(
 
 
 def _prompt_design(
-    namespace: str | None, semver: str | None, tags: str | None, *, runtime: str | None
+    namespace: str | None,
+    semver: str | None,
+    tags: str | None,
+    *,
+    runtime: str | None,
+    known: tuple[str, str] | None = None,
 ) -> tuple[str, str, str, str | None, list[str]]:
-    """Ask for ``(design_name, version, runtime, description, tags)``; *runtime*, when given, is not asked."""
+    """Ask for ``(design_name, version, runtime, description, tags)``; *runtime*, when given, is not asked.
+
+    With *known* ``(design_name, version)``, from the index ``--append`` adds to, only the runtime may be asked.
+    """
+    if known is not None:
+        if runtime is None:
+            runtime = _prompt_runtime()
+        return known[0], known[1], runtime, None, []
     ns_prompt = f"{namespace}/" if namespace else ""
     design_name: str = click.prompt(
         f"Design name [{ns_prompt}]",
@@ -663,13 +753,17 @@ def _write_outputs(
     missing_bitstream: str | None,
     output_dir: Path | None,
     dry_run: bool,
+    existing_index: Path | None = None,
 ) -> None:
-    """Write the index and manifest; *copies* maps a file name next to the manifest to its source."""
+    """Write the index and manifest; *copies* maps a file name next to the manifest to its source.
+
+    *existing_index* is the index ``--append`` read: the new index replaces it, under its own name.
+    """
     design_slug = design_name.split("/")[-1] if "/" in design_name else design_name
     out_root = output_dir if output_dir is not None else Path(design_slug)
     # push reads <project>/<board_id>/<runtime>/manifest.yaml
     manifest_path = out_root / platform_id / "manifest.yaml"
-    index_path = out_root / "fabricgate-index.yaml"
+    index_path = existing_index if existing_index is not None else out_root / "fabricgate-index.yaml"
     copy_paths = [manifest_path.parent / name for name in copies]
 
     # Copying from a symlink would hand push a file it refuses to read itself; writing through one
@@ -695,14 +789,14 @@ def _write_outputs(
         for path in copy_paths:
             click.echo(f"  (dry-run) {path}")
         # safe_dump(allow_unicode=True) leaves bidi overrides in interface names (from the .hwh) as is.
-        click.echo("\n--- fabricgate-index.yaml ---")
+        click.echo(f"\n--- {index_path.name} ---")
         click.echo(sanitize_lines(index_yaml))
         click.echo(f"--- {platform_id}/manifest.yaml ---")
         click.echo(sanitize_lines(manifest_yaml))
         return
 
     # A second build into the same folder would replace the index, dropping the platforms it listed.
-    if index_path.exists():
+    if existing_index is None and index_path.exists():
         if not _stdin_is_tty():
             click.echo(f"Error: {index_path} already exists. Remove it or use another --output.", err=True)
             exit_with(FailureKind.GENERIC)
