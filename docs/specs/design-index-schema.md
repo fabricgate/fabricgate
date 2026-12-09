@@ -288,7 +288,8 @@ platforms:
 | `license`, if present, must match SPDX expression pattern (§3.5) | Error |
 | `license` empty string is not permitted; use `null` / omit for "no license" | Error |
 | `license` identifier not in the published SPDX license list | Warning |
-| `repository` / `docs`, if present, must be `http://` or `https://` URLs without whitespace (they are shown as links) | Error |
+| `repository` / `docs`, if present, must be `http://` or `https://` URLs without whitespace, control characters, or a user name or password before the host (they are shown as links) | Error |
+| `summary` and each of `tags` must not contain HTML markup or JavaScript (`<tag`, `on…=`, `javascript:`, `vbscript:`) | Error |
 | `summary` max 200 chars | Error |
 | `tags` max 10 items | Error |
 | `speed_grade.tested` should include `speed_grade.min` | Warning |
