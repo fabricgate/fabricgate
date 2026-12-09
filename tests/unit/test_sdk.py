@@ -3519,11 +3519,24 @@ def test_batch_deprecate_reads_back_a_skipped_version(monkeypatch: pytest.Monkey
     results = sdk_api.deprecate("alice/counter", ["0.9.0", "1.0.0", "1.1.0"], message="old", registry="http://test")
 
     assert calls[1:] == [("get", "0.9.0"), ("get", "1.0.0")]
-    assert [(r.version, r.status, r.deprecated, r.deprecation_message) for r in results] == [
-        ("0.9.0", "skipped", False, None),
-        ("1.0.0", "skipped", True, "earlier"),
-        ("1.1.0", "deprecated", True, "old"),
+    assert [(r.version, r.status, r.deprecated, r.deprecation_message, r.yanked) for r in results] == [
+        ("0.9.0", "skipped", False, None, True),
+        ("1.0.0", "skipped", True, "earlier", False),
+        ("1.1.0", "deprecated", True, "old", None),
     ]
+
+
+@pytest.mark.parametrize("operation", ["deprecate", "undeprecate"])
+def test_single_version_deprecate_leaves_yanked_unknown(monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    """The deprecate and undeprecate responses do not say whether the version is yanked (#328)."""
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: _yank_creds())
+    _patch_all_rc(monkeypatch, _batch_client([]))
+
+    if operation == "deprecate":
+        results = sdk_api.deprecate("alice/counter:1.0.0", message="old", registry="http://test")
+    else:
+        results = sdk_api.undeprecate("alice/counter:1.0.0", registry="http://test")
+    assert [r.yanked for r in results] == [None]
 
 
 @pytest.mark.parametrize("past", ["yanked", "deprecated"])

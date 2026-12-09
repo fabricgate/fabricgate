@@ -215,6 +215,7 @@ def deprecate(
                     deprecation_message=d.deprecation_message,
                     successor=d.successor,
                     status="skipped",
+                    yanked=d.yanked,
                 ),
             )
         for ver in version_list:

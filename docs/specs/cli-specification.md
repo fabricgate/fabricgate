@@ -1449,7 +1449,7 @@ fabricgate deprecate <design-ref> [<version>...] --message <text> [--successor <
 fabricgate deprecate --undo <design-ref> [<version>...]
 ```
 
-2 つ以上のバージョンの deprecate は、yank（§3.12）と同じく 1 回の要求（`POST .../designs/{design}/batch-deprecate`）でまとめる。skip されたバージョンの扱いも yank と同じで、すでに deprecated なら `(already deprecated)` を付ける。一括の要求では、すでに deprecated のバージョンと yank 済みのバージョンは `skipped` になり、メッセージと後継は変わらず、コマンドも失敗しない。1 つだけの要求では、deprecated 済みならメッセージと後継を置き換え、yank 済みなら失敗する（終了コード 3）。`Message:` / `Successor:` の行は、deprecate したバージョンがあるときだけ出す。`--json` の `status` は `deprecated` か `skipped`（`--undo` では `undeprecated`）。
+2 つ以上のバージョンの deprecate は、yank（§3.12）と同じく 1 回の要求（`POST .../designs/{design}/batch-deprecate`）でまとめる。skip されたバージョンの扱いも yank と同じで、yank 済みなら `(yanked)`、すでに deprecated なら `(already deprecated)`、両方なら `(yanked, already deprecated)` を付ける。一括の要求では、すでに deprecated のバージョンと yank 済みのバージョンは `skipped` になり、メッセージと後継は変わらず、コマンドも失敗しない。1 つだけの要求では、deprecated 済みならメッセージと後継を置き換え、yank 済みなら失敗する（終了コード 3）。`Message:` / `Successor:` の行は、deprecate したバージョンがあるときだけ出す。`--json` の `status` は `deprecated` か `skipped`（`--undo` では `undeprecated`）。`yanked` は skip されたバージョンでは読み直した値で、それ以外では `null`（deprecate / undeprecate の応答には含まれない）。
 
 `--undo` には一括の要求が無い。指定順に 1 つずつ処理し、最初の失敗で止まる。それより前のバージョンは変更済みのまま残るので、エラーメッセージの末尾に `(... were undeprecated before this error)` と書く。終了コードは失敗した要求のもの。
 

@@ -2768,19 +2768,30 @@ def test_yank_shows_a_skipped_version(monkeypatch) -> None:
 
 def test_deprecate_shows_a_skipped_version(monkeypatch) -> None:
     results = [
-        DeprecateResult(name="alice/counter", version="0.9.0", deprecated=False, status="skipped"),
+        DeprecateResult(name="alice/counter", version="0.9.0", deprecated=False, status="skipped", yanked=True),
         DeprecateResult(
-            name="alice/counter", version="1.0.0", deprecated=True, deprecation_message="earlier", status="skipped"
+            name="alice/counter",
+            version="1.0.0",
+            deprecated=True,
+            deprecation_message="earlier",
+            status="skipped",
+            yanked=False,
         ),
+        DeprecateResult(name="alice/counter", version="1.0.1", deprecated=True, status="skipped", yanked=True),
         DeprecateResult(name="alice/counter", version="1.1.0", deprecated=True, deprecation_message="old"),
     ]
     monkeypatch.setattr("fabricgate.cli.commands.deprecate.sdk_api.deprecate", lambda *_a, **_kw: results)
 
-    result = CliRunner().invoke(main, ["deprecate", "alice/counter", "0.9.0", "1.0.0", "1.1.0", "--message", "old"])
+    args = ["deprecate", "alice/counter", "0.9.0", "1.0.0", "1.0.1", "1.1.0", "--message", "old"]
+    result = CliRunner().invoke(main, args)
     assert result.exit_code == 0, result.output
-    assert "  - skipped  alice/counter:0.9.0\n" in result.output
+    assert "  - skipped  alice/counter:0.9.0 (yanked)\n" in result.output
     assert "  - skipped  alice/counter:1.0.0 (already deprecated)\n" in result.output
+    assert "  - skipped  alice/counter:1.0.1 (yanked, already deprecated)\n" in result.output
     assert "  \u2713 deprecated  alice/counter:1.1.0\n" in result.output
+
+    result = CliRunner().invoke(main, ["--json", *args])
+    assert [item["yanked"] for item in json.loads(result.output)] == [True, False, True, None]
 
 
 @pytest.mark.parametrize(
