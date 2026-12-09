@@ -1544,7 +1544,7 @@ class TestAddPlatform:
                 "/api/v1/namespaces/demo/designs/blink/versions/1.0.0/platforms/tangnano9k/nanopynq"
             )
             return httpx2.Response(
-                200,
+                201,
                 json={
                     "name": "demo/blink",
                     "version": "1.0.0",
