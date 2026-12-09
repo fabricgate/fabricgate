@@ -4227,6 +4227,66 @@ def test_push_without_artifact_url_passes_none(monkeypatch, tmp_path) -> None:
 
 
 # ---------------------------------------------------------------------------
+# push — --add-platform
+# ---------------------------------------------------------------------------
+
+
+def test_push_add_platform_passes_ids_and_prints_added(monkeypatch, tmp_path) -> None:
+    captured_kwargs: dict = {}
+
+    def _fake_push(*_args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return _PUSH_RESULT
+
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", _fake_push)
+    # Adding a platform never offers promotion, so the project is not read for it.
+    monkeypatch.setattr("fabricgate.cli.commands.push._detect_platforms", lambda _d: pytest.fail("read for promotion"))
+    result = CliRunner().invoke(
+        main,
+        ["push", str(tmp_path), "--add-platform", "xc7z020/pynq", "--add-platform", "xc7z020/linux-fpgamgr"],
+    )
+    assert result.exit_code == 0, result.output
+    assert captured_kwargs["add_platforms"] == ["xc7z020/pynq", "xc7z020/linux-fpgamgr"]
+    assert result.output.strip() == "Added to test-ns/blink:1.0.0: xc7z020/pynq, xc7z020/linux-fpgamgr"
+
+
+def test_push_add_platform_json_output(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **_k: _PUSH_RESULT)
+    result = CliRunner().invoke(main, ["--json", "push", str(tmp_path), "--add-platform", "xc7z020/pynq"])
+    assert result.exit_code == 0, result.output
+    assert json.loads(result.output) == _PUSH_RESULT.model_dump(mode="json")
+
+
+@pytest.mark.parametrize(
+    ("args", "expected"),
+    [
+        pytest.param(["--add-platform", "bad"], ["bad", "<board_id>/<runtime>"], id="not-a-platform-id"),
+        pytest.param(["--add-platform", "a/b", "--add-platform", "a/b"], ["more than once"], id="duplicate"),
+        pytest.param(["--add-platform", "a/b", "--yes"], ["--yes cannot be used with --add-platform"], id="yes"),
+    ],
+)
+def test_push_add_platform_usage_errors(monkeypatch, tmp_path, args: list[str], expected: list[str]) -> None:
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", lambda *_a, **_k: pytest.fail("pushed"))
+    result = CliRunner().invoke(main, ["push", str(tmp_path), *args])
+    assert result.exit_code == 2, result.output
+    for text in expected:
+        assert text in result.output
+
+
+def test_push_without_add_platform_passes_none(monkeypatch, tmp_path) -> None:
+    captured_kwargs: dict = {}
+
+    def _fake_push(*_args, **kwargs):
+        captured_kwargs.update(kwargs)
+        return _PUSH_RESULT
+
+    monkeypatch.setattr("fabricgate.cli.commands.push.sdk_api.push", _fake_push)
+    result = CliRunner().invoke(main, ["push", str(tmp_path)])
+    assert result.exit_code == 0, result.output
+    assert captured_kwargs["add_platforms"] is None
+
+
+# ---------------------------------------------------------------------------
 # info --json — artifacts[].source
 # ---------------------------------------------------------------------------
 

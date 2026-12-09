@@ -211,6 +211,7 @@ Publish a design to the registry.
 
 ```
 fabricgate push <directory> [--namespace <ns>] [--yes] [--artifact-url <filename>=<url>]...
+                            [--add-platform <board_id>/<runtime>]...
 ```
 
 **Arguments:**
@@ -224,6 +225,7 @@ fabricgate push <directory> [--namespace <ns>] [--yes] [--artifact-url <filename
 | `--yes` | AXI-only の `custom-*` デザインを `generic-*` プラットフォームに自動昇格する（TTY プロンプトを省略） |
 | `--skip-sha-check` | 効果なし。互換のために受け付けるだけで、`--help` には表示しない（下記「プレースホルダー SHA-256」） |
 | `--artifact-url <filename>=<url>` | `<filename>` をアップロードせず、既存の公開 `https` URL への参照として公開する（繰り返し可） |
+| `--add-platform <board_id>/<runtime>` | 新しいバージョンを公開せず、公開済みのバージョンにこのプラットフォームを足す（繰り返し可。下記「既存バージョンへのプラットフォーム追加」）。形式違反・重複・`--yes` との同時指定は usage error（exit 2） |
 
 **Expected directory structure:**
 
@@ -354,6 +356,30 @@ $ fabricgate push ./my-design/ \
 | 相互排他 | URL 指定した filename については upload ticket を要求せず `artifact:` パートも送らない（[client-behavior §3.1](./client-behavior.md)）。同一ファイルに inline と URL の両方が届いた場合サーバは `400 INVALID_REQUEST` を返す |
 | digest | manifest の `sha256` は URL 指定でも必須。プレースホルダー（`a` × 64）のままの URL 指定はエラー（サーバで必ず `DIGEST_MISMATCH` になるため）。ローカルにファイルがあれば従来どおり digest を照合し、無ければ manifest の値を信頼する |
 | 未宣言 filename | どの manifest にも無い filename を指定するとエラー（exit 3） |
+
+**既存バージョンへのプラットフォーム追加（`--add-platform`）:**
+
+公開済みのバージョンに、別のボードやランタイムのビルドを後から足す。index の `name` と `version` が指すバージョンに、指定したプラットフォームを Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`、[client-behavior §3.1](./client-behavior.md)）で足す。
+
+```
+$ fabricgate push ./my-design/ --add-platform tangnano20k/nanopynq
+
+Added to myns/my-design:1.0.0: tangnano20k/nanopynq
+```
+
+- プロジェクトの形は通常の push と同じ。指定したプラットフォームは index に載っていなければならない（無ければ exit 3）。指定しないプラットフォームのフォルダは読まないので、手元に無くてもよい。
+- 指定したプラットフォームには、通常の push と同じ検査をする（上記「Validation before upload」。`--artifact-url` の未宣言 filename も、指定したプラットフォームの manifest だけで判定する）。アーティファクトはオブジェクトストレージへ直接アップロードし、そのあと 1 プラットフォームにつき 1 リクエストを、指定した順に送る。途中で失敗したら、そこで止めて、足し終えたプラットフォームをメッセージに出す: `Added <platforms> to <ref>, then adding <platform> failed: <理由>`。終了コードは失敗した理由のもの。
+- index、`README.md`、index の項目の `speed_grade` は送らない（`README.md` は送らないが、通常の push と同じく検査はする）。index の項目に `speed_grade` があると、registry に届かず黙って消えるので、何も送らずに exit 3 にする（その項目から `speed_grade` を外すか、新しいバージョンを公開する）。
+- registry が断ったとき（バージョンが無い、yank 済み、そのプラットフォームがすでにある `PLATFORM_EXISTS`、`bitstream_type` が既存のプラットフォームと違う `BITSTREAM_TYPE_CONFLICT` など）は、そのプラットフォームを足さずに、応答に応じた終了コード（§2.1）で終わる。
+- 昇格（`custom-*` → `generic-*`）はしない。`--yes` は使えず（exit 2）、プロンプトも出さない。SDK の `board_override` との同時指定も exit 3。
+- 上位の参照（`simulation` など）を持つ manifest を足したときは、通常の push と同じく版の詳細を読んで確かめる。保存されていなければ exit 4 で、文言は `Added platforms to <ref>, but the registry did not store <file> for <platform>: ...`。プラットフォームは取り除けないので、yank ではなく、参照を外した新しいバージョンの公開を案内する。
+- `--json` は通常の push と同じ形を出す。`platforms` は足したプラットフォーム、`published_at` はバージョンの公開時刻。
+
+**バージョンの上げ方:**
+
+- 縦（機能・修正、レジスタや IP の変更）は、SemVer を上げて通常の push で新しいバージョンを公開する。
+- 横（同じ版を別のボードやランタイムへ移す）は、`--add-platform` で同じバージョンに足す。
+- 横の追加では、バージョンの一覧は変わらない。そのため `fabricgate watch`（§3.8b）は、`--platform` なしでは新着として報告しない。`--platform` 付きでそのプラットフォームを見ている場合は、`--since-version` より新しいバージョンにそのプラットフォームが足されたときに、新着として報告する。
 
 ---
 

@@ -142,6 +142,24 @@ def _parse_artifact_urls(
     return urls or None
 
 
+def _parse_add_platforms(
+    _ctx: click.Context,
+    _param: click.Parameter,
+    values: tuple[str, ...],
+) -> list[str] | None:
+    """Check repeated ``<board_id>/<runtime>`` values (``None`` when unused)."""
+    platforms: list[str] = []
+    for value in values:
+        try:
+            _PLATFORM_ID_ADAPTER.validate_python(value)
+        except ValidationError:
+            raise click.BadParameter(f"expected <board_id>/<runtime>, got {value!r}") from None
+        if value in platforms:
+            raise click.BadParameter(f"{value} is given more than once")
+        platforms.append(value)
+    return platforms or None
+
+
 @click.command(name="push")
 @click.argument("directory", type=click.Path(exists=True, file_okay=False, path_type=Path))
 @click.option("--namespace", default=None, help="Override namespace for publishing.")
@@ -166,6 +184,14 @@ def _parse_artifact_urls(
     callback=_parse_artifact_urls,
     help="Publish <filename> by reference to an existing https URL instead of uploading it. Repeatable.",
 )
+@click.option(
+    "--add-platform",
+    "add_platforms",
+    multiple=True,
+    metavar="<board_id>/<runtime>",
+    callback=_parse_add_platforms,
+    help="Add this platform to the existing version instead of publishing a new version. Repeatable.",
+)
 @click.pass_obj
 def push_cmd(
     obj: dict[str, object],
@@ -174,12 +200,16 @@ def push_cmd(
     auto_yes: bool,
     skip_sha_check: bool,
     artifact_urls: dict[str, str] | None,
+    add_platforms: list[str] | None,
 ) -> None:
     """Publish a design to the registry."""
     board_override: str | None = None
     promoted_platform: str | None = None
+    if add_platforms is not None and auto_yes:
+        raise click.UsageError("--yes cannot be used with --add-platform")
 
-    infos = _detect_platforms(directory)
+    # Adding platforms keeps the published platform IDs, so promotion is not offered.
+    infos = _detect_platforms(directory) if add_platforms is None else []
     # The SDK promotes every custom-* platform, so promotion is offered only when all
     # of them are axi-only and share one device family.
     custom = [info for info in infos if info.board_id.startswith("custom-")]
@@ -231,13 +261,16 @@ def push_cmd(
             board_override=board_override,
             skip_sha_check=skip_sha_check,
             artifact_urls=artifact_urls,
+            add_platforms=add_platforms,
         )
 
     if obj["json"]:
         click.echo(json.dumps(result.model_dump(mode="json"), indent=2))
         return
 
-    if promoted_platform:
+    if add_platforms is not None:
+        click.echo(sanitize(f"Added to {result.name}:{result.version}: {', '.join(result.platforms)}"))
+    elif promoted_platform:
         click.echo(sanitize(f"Pushed as {promoted_platform}"))
     else:
         click.echo(sanitize(f"Published: {result.name}:{result.version} ({len(result.platforms)} platforms)"))

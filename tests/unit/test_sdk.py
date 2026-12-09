@@ -26,6 +26,7 @@ from fabricgate.models.api.responses import (
     LicenseCheckResponse,
     LoginResponse,
     NamespaceStatsResponse,
+    PlatformAddResponse,
     PublishResponse,
     QuotaResponse,
     SearchResponse,
@@ -1010,6 +1011,8 @@ class _FakePushRegistryClient:
     def __init__(self, *_args: object, **_kwargs: object) -> None:
         self.upload_requests: list[list[dict[str, object]]] = []
         self.uploaded: list[tuple[str, str, int]] = []
+        self.added: list[tuple[str, str, dict[str, bytes]]] = []
+        self.published = 0
 
     def __enter__(self):
         return self
@@ -1047,10 +1050,28 @@ class _FakePushRegistryClient:
         version: str,
         files: dict[str, bytes],
     ) -> PublishResponse:
+        self.published += 1
         return PublishResponse(
             name=f"{namespace}/{design}",
             version=version,
             platforms=["xc7z020/pynq"],
+            published_at=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+
+    def add_platform(
+        self,
+        namespace: str,
+        design: str,
+        version: str,
+        board_id: str,
+        runtime: str,
+        files: dict[str, bytes],
+    ) -> PlatformAddResponse:
+        self.added.append((board_id, runtime, dict(files)))
+        return PlatformAddResponse(
+            name=f"{namespace}/{design}",
+            version=version,
+            platform=f"{board_id}/{runtime}",
             published_at=datetime(2026, 1, 1, tzinfo=UTC),
         )
 
@@ -7844,3 +7865,215 @@ def test_pull_fetches_the_notebook_and_verify_checks_it(monkeypatch: pytest.Monk
     result = sdk_api.verify(tmp_path, offline=True)
     assert sorted(item.file for item in result.artifacts) == ["base.fs", "base.npq", "demo.ipynb"]
     assert all(item.verified for item in result.artifacts)
+
+
+# ---------------------------------------------------------------------------
+# push — add platforms to a published version (add_platforms)
+# ---------------------------------------------------------------------------
+
+_LINUX_BIT = b"\x10\x11\x12"
+
+
+def _write_two_platform_project(root: Path, *, placeholder_sha: bool = False) -> None:
+    """``_write_push_project`` plus ``xc7z020/linux-fpgamgr``, whose only artifact is design.bit."""
+    _write_push_project(root)
+    platform_dir = root / "xc7z020" / "linux-fpgamgr"
+    platform_dir.mkdir(parents=True)
+    (platform_dir / "design.bit").write_bytes(_LINUX_BIT)
+    bit_sha = "a" * 64 if placeholder_sha else hashlib.sha256(_LINUX_BIT).hexdigest()
+    (platform_dir / "manifest.yaml").write_text(
+        "schema: fabricgate-platform/v1\nruntime: linux-fpgamgr\nboard: xc7z020\ndesign_ref: test-ns/blink:1.0.0\n"
+        f"artifacts:\n  bitstream:\n    file: design.bit\n    sha256: {bit_sha}\n"
+    )
+    index_path = root / "fabricgate-index.yaml"
+    # The placeholder digest `fabricgate build` writes: push does not compare it with the manifest.
+    index_path.write_text(
+        index_path.read_text() + f"\n  - platform: xc7z020/linux-fpgamgr\n    digest: sha256:{'a' * 64}"
+    )
+
+
+def _no_registry(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        _sdk_designs_push_mod, "RegistryClient", lambda *_a, **_kw: pytest.fail("contacted the registry")
+    )
+
+
+def test_push_add_platforms_sends_only_the_selected_platform(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import yaml
+
+    _write_two_platform_project(tmp_path, placeholder_sha=True)
+    client = _FakePushRegistryClient()
+    _patch_all_rc(monkeypatch, lambda *_a, **_kw: client)
+
+    result = sdk_api.push(tmp_path, token="tok", add_platforms=["xc7z020/linux-fpgamgr"])
+
+    assert [(board, runtime) for board, runtime, _files in client.added] == [("xc7z020", "linux-fpgamgr")]
+    files = client.added[0][2]
+    # The artifact went to storage directly, and there is no URL or attestation part.
+    assert set(files) == {"manifest"}
+    manifest = yaml.safe_load(files["manifest"])
+    assert manifest["artifacts"]["bitstream"]["sha256"] == hashlib.sha256(_LINUX_BIT).hexdigest()
+    assert client.published == 0
+    assert [item["filename"] for item in client.upload_requests[0]] == ["design.bit"]
+    assert result.platforms == ["xc7z020/linux-fpgamgr"]
+    assert result.version == "1.0.0"
+
+
+def test_push_add_platforms_ignores_unselected_platform_dirs(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    import shutil
+
+    _write_two_platform_project(tmp_path)
+    shutil.rmtree(tmp_path / "xc7z020" / "pynq")
+    client = _FakePushRegistryClient()
+    _patch_all_rc(monkeypatch, lambda *_a, **_kw: client)
+
+    result = sdk_api.push(tmp_path, token="tok", add_platforms=["xc7z020/linux-fpgamgr"])
+
+    assert result.platforms == ["xc7z020/linux-fpgamgr"]
+    assert len(client.added) == 1
+
+
+def test_push_add_platforms_strips_the_prefix_from_url_and_attestation_parts(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_two_platform_project(tmp_path)
+    manifest_path = tmp_path / "xc7z020" / "linux-fpgamgr" / "manifest.yaml"
+    manifest_path.write_text(
+        manifest_path.read_text()
+        + "attestation:\n  bundle: cosign.bundle\n  transparency_log_url: https://rekor.sigstore.dev\n"
+    )
+    (manifest_path.parent / "cosign.bundle").write_bytes(b"bundle-bytes")
+    client = _FakePushRegistryClient()
+    _patch_all_rc(monkeypatch, lambda *_a, **_kw: client)
+
+    sdk_api.push(
+        tmp_path,
+        token="tok",
+        add_platforms=["xc7z020/linux-fpgamgr"],
+        artifact_urls={"design.bit": "https://github.com/a/b/design.bit"},
+    )
+
+    files = client.added[0][2]
+    assert set(files) == {"manifest", "artifact-url:design.bit", "attestation:cosign.bundle"}
+    assert files["artifact-url:design.bit"] == b"https://github.com/a/b/design.bit"
+    assert files["attestation:cosign.bundle"] == b"bundle-bytes"
+
+
+def test_push_add_platforms_refuses_a_platform_not_in_the_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    _write_two_platform_project(tmp_path)
+    _no_registry(monkeypatch)
+
+    with pytest.raises(sdk_api.SDKError, match="zcu104/pynq") as exc_info:
+        sdk_api.push(tmp_path, token="tok", add_platforms=["zcu104/pynq"])
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_add_platforms_refuses_speed_grade(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """The Add Platform request carries no index, so the registry would drop the entry's speed_grade."""
+    _write_two_platform_project(tmp_path)
+    index_path = tmp_path / "fabricgate-index.yaml"
+    index_path.write_text(index_path.read_text() + '\n    speed_grade: {min: "-1"}')
+    _no_registry(monkeypatch)
+
+    with pytest.raises(sdk_api.SDKError, match="speed_grade") as exc_info:
+        sdk_api.push(tmp_path, token="tok", add_platforms=["xc7z020/linux-fpgamgr"])
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize(
+    ("add_platforms", "board_override", "message"),
+    [
+        pytest.param([], None, "at least one", id="empty"),
+        pytest.param(["xc7z020/pynq", "xc7z020/pynq"], None, "more than once", id="duplicate"),
+        # A str is a Sequence[str] too: unchecked, it would be read one character at a time.
+        pytest.param("xc7z020/pynq", None, "not a string", id="a-string"),
+        pytest.param(["xc7z020/pynq"], "generic-xc7z020", "board_override", id="board-override"),
+    ],
+)
+def test_push_add_platforms_rejects_empty_duplicate_and_board_override(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    add_platforms: list[str] | str,
+    board_override: str | None,
+    message: str,
+) -> None:
+    _write_two_platform_project(tmp_path)
+    _no_registry(monkeypatch)
+
+    with pytest.raises(sdk_api.SDKError, match=message) as exc_info:
+        sdk_api.push(tmp_path, token="tok", add_platforms=add_platforms, board_override=board_override)
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_add_platforms_refuses_a_platform_listed_twice_in_the_index(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """The index takes a platform once per shell, but the request carries one manifest per platform."""
+    _write_push_project(tmp_path)
+    index_path = tmp_path / "fabricgate-index.yaml"
+    entry = index_path.read_text().split("platforms:\n", 1)[1]
+    index_path.write_text(
+        index_path.read_text()
+        + f"\n{entry}\n    shell_dependency: {{name: test-ns/shell, version: '=1.0.0', sha256: {'b' * 64}}}"
+    )
+    _no_registry(monkeypatch)
+
+    with pytest.raises(sdk_api.SDKError, match="listed more than once") as exc_info:
+        sdk_api.push(tmp_path, token="tok", add_platforms=["xc7z020/pynq"])
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_add_platforms_reports_what_was_added_before_a_failure(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fabricgate.client.registry_client import RegistryError
+    from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+
+    class _Client(_FakePushRegistryClient):
+        def add_platform(self, namespace, design, version, board_id, runtime, files):
+            if self.added:
+                error = ErrorResponse(error=ErrorDetail(code="PLATFORM_EXISTS", message="Platform already exists"))
+                raise RegistryError(409, error)
+            return super().add_platform(namespace, design, version, board_id, runtime, files)
+
+    _write_two_platform_project(tmp_path)
+    _patch_all_rc(monkeypatch, _Client)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.push(tmp_path, token="tok", add_platforms=["xc7z020/pynq", "xc7z020/linux-fpgamgr"])
+    message = str(exc_info.value)
+    assert "Added xc7z020/pynq" in message
+    assert "xc7z020/linux-fpgamgr" in message
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_add_platforms_artifact_url_for_unselected_platform_fails(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """design.hwh is only in xc7z020/pynq, which this push does not send."""
+    _write_two_platform_project(tmp_path)
+    _no_registry(monkeypatch)
+
+    with pytest.raises(sdk_api.SDKError, match="not declared in any platform manifest") as exc_info:
+        sdk_api.push(
+            tmp_path,
+            token="tok",
+            add_platforms=["xc7z020/linux-fpgamgr"],
+            artifact_urls={"design.hwh": "https://github.com/a/b/design.hwh"},
+        )
+    assert exc_info.value.code == ExitKind.INVALID
+
+
+def test_push_add_platforms_top_level_file_not_stored(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A platform cannot be removed, so the message does not suggest yanking the whole version."""
+    _write_nanopynq_push_project(tmp_path, simulation=True)
+    _patch_all_rc(monkeypatch, _nanopynq_push_client([], stored=["base.fs", "base.npq"]))
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.push(tmp_path, token="tok-test", add_platforms=["tangnano9k/nanopynq"])
+    message = str(exc_info.value)
+    assert message.startswith("Added platforms to test-ns/blink:1.0.0, but the registry did not store base.wasm for")
+    assert "yank" not in message
+    assert exc_info.value.code == ExitKind.INFRA
