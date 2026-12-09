@@ -38,6 +38,7 @@ from fabricgate.models.api.responses import (
     NamespaceResponse,
     NamespaceStatsResponse,
     OAuthTokenResponse,
+    PlatformAddResponse,
     PublishResponse,
     QuotaResponse,
     SearchResponse,
@@ -784,7 +785,8 @@ def _part_content_type(field_name: str) -> str:
     """Return the appropriate MIME type for a multipart field."""
     if field_name == "readme":
         return "text/markdown"
-    if field_name == "index" or _platform_part(field_name) == ["manifest"]:
+    # A bare "manifest" is the Add Platform request's manifest part.
+    if field_name in ("index", "manifest") or _platform_part(field_name) == ["manifest"]:
         return "application/x-yaml"
     return "application/octet-stream"
 
@@ -1190,6 +1192,35 @@ class RegistryClient:
             files=multipart_files,
         )
         return _parse(PublishResponse, resp)
+
+    def add_platform(
+        self,
+        namespace: str,
+        design: str,
+        version: str,
+        board_id: str,
+        runtime: str,
+        files: dict[str, bytes],
+    ) -> PlatformAddResponse:
+        """Add the platform ``{board_id}/{runtime}`` to a version that is already published.
+
+        *files* is keyed by part name without the ``platform:{pid}:`` prefix: ``manifest``,
+        ``artifact:{filename}``, ``artifact-url:{filename}`` and ``attestation:{bundle}``.
+        ``artifact-url:`` entries carry a URL and go out as plain text fields; every other
+        entry is a file part. The response's ``published_at`` is when the version was published.
+        """
+        url_fields = {
+            k: v.decode() for k, v in files.items() if len(p := k.split(":", 1)) == 2 and p[0] == "artifact-url"
+        }
+        multipart_files = [(k, (k, v, _part_content_type(k))) for k, v in files.items() if k not in url_fields]
+        resp = self._request(
+            "POST",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/versions/{_seg(version)}"
+            f"/platforms/{_seg(board_id)}/{_seg(runtime)}",
+            data=url_fields,
+            files=multipart_files,
+        )
+        return _parse(PlatformAddResponse, resp)
 
     # ---- Yank ----
 

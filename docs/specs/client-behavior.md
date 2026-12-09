@@ -80,7 +80,7 @@ Parent: [registry-api.md](./registry-api.md)
 
 kind より後ろ（ファイル名の部分）は分類に使わず、名前の末尾（`:manifest`）や部分文字列（`:artifact:`）でも判定しない。たとえば `platform:{board_id}/{runtime}:artifact:manifest` は `manifest` という名前のアーティファクトであり、manifest ではない。ファイル名の部分が `:artifact:` などを含んでいても kind は変わらない（`fabricgate` クライアントは `:` を含むファイル名を送らない。§10.3）。どれにも当たらないパートは `unknown` であり、サーバはそれを含むリクエストを `400` で拒否する（そのパートを無視して処理を続けることはしない）。
 
-Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方と、どれにも当たらないパートを含むリクエストを `400` で拒否することは上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push` はこのエンドポイントを使わない。
+Add Platform（`POST .../versions/{version}/platforms/{board_id}/{runtime}`）は platform を path で受けるので、パート名から `platform:{board_id}/{runtime}:` を除いた形を使う: `manifest`、`artifact:{filename}`、`artifact-url:{filename}`、`attestation:{bundle}`。kind の読み方と、どれにも当たらないパートを含むリクエストを `400` で拒否することは上と同じ（エンドポイントは [OpenAPI](../contracts/openapi.yaml) の Add Platform を参照）。`fabricgate push --add-platform`（SDK は `push(add_platforms=...)`）がこのエンドポイントを使い、1 プラットフォームにつき 1 リクエストを送る（[cli-specification §3.2](./cli-specification.md)）。
 
 同一 `{filename}` について `artifact:` と `artifact-url:` を**両方送ってはならない（MUST NOT）**（サーバは `400 INVALID_REQUEST`）。
 URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest 内で file ごとに upload / URL を混在させてよい
@@ -297,6 +297,9 @@ client を受けるため、適合する任意実装（テスト fake、将来�
 > §`/uploads`）。`upload_artifact` はレジストリではなくストレージへの HTTP なので、
 > エラーは XML であり、実装はそれを `NetworkError` に翻訳する（MUST）。
 > ticket の `url` が `None` のときは**アップロードしない**（内容が保存済みという意味）。
+
+`RegistryClient.add_platform`（Add Platform、§3.1）はこの契約に含めない。使うのは
+`push(add_platforms=...)` だけで、これを持たない適合実装でも pull と通常の push は動く。
 
 > これは in-Python の境界型であり、registry HTTP API そのものの契約は [registry-api.md](./registry-api.md)、
 > データ形状は G1 schema を正とする。`RegistryClient` の適合は CI（`mypy src` の静的表明＋

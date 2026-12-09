@@ -17,6 +17,7 @@ from pydantic import BaseModel, ValidationError
 
 from fabricgate.client.registry_client import IncompatibleResponseError, NetworkError, RegistryClient, RegistryError
 from fabricgate.models.api.requests import ApiKeyCreateRequest, DeprecateRequest, YankRequest
+from fabricgate.models.api.responses import PlatformAddResponse
 
 _NOW = datetime.now(tz=UTC).isoformat()
 _M = TypeVar("_M", bound=BaseModel)
@@ -1514,6 +1515,89 @@ class TestPublishVersionArtifactUrl:
         client.publish_version("demo", "blink", "1.0.0", {field: b"\xff\x00"})
 
         part = next(p for p in seen["body"].split(b"\r\n--") if f'name="{field}"'.encode() in p)
+        assert f'filename="{field}"'.encode() in part
+        assert b"Content-Type: application/octet-stream" in part
+
+
+def _add_platform_parts(files: dict[str, bytes]) -> list[bytes]:
+    """Send *files* with ``add_platform`` and return the multipart body split into parts."""
+    seen: dict[str, bytes] = {}
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = request.read()
+        return httpx2.Response(
+            200,
+            json={"name": "demo/blink", "version": "1.0.0", "platform": "tangnano9k/nanopynq", "published_at": _NOW},
+            request=request,
+        )
+
+    client = _make_client(httpx2.MockTransport(_handler))
+    client.add_platform("demo", "blink", "1.0.0", "tangnano9k", "nanopynq", files)
+    return seen["body"].split(b"\r\n--")
+
+
+class TestAddPlatform:
+    def test_posts_to_the_platform_path_and_returns_the_response(self) -> None:
+        def _handler(request: httpx2.Request) -> httpx2.Response:
+            assert request.method == "POST"
+            assert request.url.path == (
+                "/api/v1/namespaces/demo/designs/blink/versions/1.0.0/platforms/tangnano9k/nanopynq"
+            )
+            return httpx2.Response(
+                201,
+                json={
+                    "name": "demo/blink",
+                    "version": "1.0.0",
+                    "platform": "tangnano9k/nanopynq",
+                    "published_at": _NOW,
+                },
+                request=request,
+            )
+
+        client = _make_client(httpx2.MockTransport(_handler))
+        result = client.add_platform("demo", "blink", "1.0.0", "tangnano9k", "nanopynq", {"manifest": b"m"})
+
+        assert isinstance(result, PlatformAddResponse)
+        assert result.platform == "tangnano9k/nanopynq"
+
+    def test_artifact_url_is_sent_as_text_field(self) -> None:
+        parts = _add_platform_parts({"manifest": b"m", "artifact-url:design.bit": b"https://github.com/a/b/design.bit"})
+
+        url_part = next(p for p in parts if b'name="artifact-url:design.bit"' in p)
+        assert b"filename=" not in url_part
+        assert b"https://github.com/a/b/design.bit" in url_part
+        manifest_part = next(p for p in parts if b'name="manifest"' in p)
+        assert b'filename="manifest"' in manifest_part
+
+    @pytest.mark.parametrize(
+        ("field", "content_type"),
+        [
+            ("manifest", b"application/x-yaml"),
+            # Named "manifest", but not a manifest: the registry refuses it as YAML (415).
+            ("artifact:manifest", b"application/octet-stream"),
+            ("attestation:x.sigstore.json", b"application/octet-stream"),
+        ],
+    )
+    def test_part_content_type_follows_the_part_kind(self, field: str, content_type: bytes) -> None:
+        parts = _add_platform_parts({field: b"data"})
+
+        part = next(p for p in parts if f'name="{field}"'.encode() in p)
+        assert b"Content-Type: " + content_type in part
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            # The file name contains ":artifact-url:", but the kind is artifact.
+            "artifact:a:artifact-url:b.bit",
+            # No file name after the kind: not an artifact-url part.
+            "artifact-url",
+        ],
+    )
+    def test_artifact_url_is_picked_by_the_part_kind(self, field: str) -> None:
+        # Not UTF-8: a text field would fail to decode.
+        parts = _add_platform_parts({field: b"\xff\x00"})
+
+        part = next(p for p in parts if f'name="{field}"'.encode() in p)
         assert f'filename="{field}"'.encode() in part
         assert b"Content-Type: application/octet-stream" in part
 
