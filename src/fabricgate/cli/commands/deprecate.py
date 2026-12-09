@@ -72,7 +72,8 @@ def deprecate_cmd(
         else:
             click.echo(sanitize(f"  ✓ {marker}  {result.name}:{result.version}"))
 
-    if not undo:
+    # A skipped version keeps its own message and successor: show those given only if a version took them.
+    if not undo and any(result.status != "skipped" for result in results):
         if message:
             click.echo(f"  Message: {sanitize(message)}")
         if successor:
