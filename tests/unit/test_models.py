@@ -632,8 +632,9 @@ def test_design_index_author_takes_a_name_with_an_email() -> None:
 
 def test_design_index_tags_reject_unsafe_html() -> None:
     assert DesignIndex.model_validate({**_minimal_index_data(), "tags": ["axi", "dma"]}).tags == ["axi", "dma"]
-    with pytest.raises(ValidationError, match="HTML tags and unsafe content"):
+    with pytest.raises(ValidationError, match="HTML tags and unsafe content") as exc_info:
         DesignIndex.model_validate({**_minimal_index_data(), "tags": ["axi", "<img src=x>"]})
+    assert exc_info.value.errors()[0]["loc"] == ("tags", 1)
 
 
 class TestNamespaceCreateRequestHtmlSafety:

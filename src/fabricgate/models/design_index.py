@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import logging
+from typing import Annotated
 
-from pydantic import ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
 
 from fabricgate.models.common import (
     DesignName,
@@ -59,7 +60,8 @@ class DesignIndex(FabricGateModel):
     # No user name or password before the host, and no spaces or control characters anywhere.
     repository: str | None = Field(default=None, pattern=_HTTP_LINK)
     docs: str | None = Field(default=None, pattern=_HTTP_LINK)
-    tags: list[str] = Field(default_factory=list, max_length=10)
+    # Each tag is checked for HTML markup and JavaScript, as summary is.
+    tags: list[Annotated[str, AfterValidator(reject_unsafe_html)]] = Field(default_factory=list, max_length=10)
     platforms: list[PlatformEntry] = Field(min_length=1)
 
     @field_validator("summary", mode="before")
@@ -68,16 +70,6 @@ class DesignIndex(FabricGateModel):
         """Reject HTML markup and JavaScript in the summary field."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
-        return v
-
-    @field_validator("tags", mode="before")
-    @classmethod
-    def tags_no_unsafe_html(cls, v: object) -> object:
-        """Reject HTML markup and JavaScript in each tag."""
-        if isinstance(v, list):
-            for tag in v:
-                if isinstance(tag, str):
-                    reject_unsafe_html(tag)
         return v
 
     @model_validator(mode="after")

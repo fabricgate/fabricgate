@@ -80,7 +80,7 @@ class NamespaceCreateRequest(FabricGateModel):
 
     @field_validator("display_name", "description", mode="before")
     @classmethod
-    def description_no_unsafe_html(cls, v: object) -> object:
+    def text_no_unsafe_html(cls, v: object) -> object:
         """Reject HTML markup and JavaScript in the display name and description fields."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
@@ -99,7 +99,7 @@ class NamespaceUpdateRequest(FabricGateModel):
 
     @field_validator("display_name", "description", mode="before")
     @classmethod
-    def description_no_unsafe_html(cls, v: object) -> object:
+    def text_no_unsafe_html(cls, v: object) -> object:
         """Reject HTML markup and JavaScript in the display name and description fields."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
