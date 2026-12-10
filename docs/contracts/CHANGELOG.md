@@ -9,6 +9,8 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+## [0.14.0] - 2026-12-11
+
 ### Added
 
 - `fabricgate push --add-platform <board_id>/<runtime>` (repeatable) adds platforms to the version the index names, which is already published, through Add Platform (`POST .../versions/{version}/platforms/{board_id}/{runtime}`), one request per platform in the order given (cli-specification.md §3.2). Only the named platforms are read and sent. The index, `README.md` and index-level fields are not sent, though `README.md` is still checked as a push checks it. A named platform missing from the index, or whose index entry has `speed_grade` (which the request cannot carry), is refused before anything is sent (exit 3); `--yes` with it is a usage error (exit 2). When a later platform fails, the message names the platforms already added. The SDK takes it as `fabricgate.push(add_platforms=[...])`, and `RegistryClient.add_platform()` sends one request; it is not part of `RegistryClientProtocol` (client-behavior.md §14). Additive only: a push without the option sends what it sent before.
