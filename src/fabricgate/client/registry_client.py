@@ -83,11 +83,12 @@ class RegistryError(Exception):
             return FailureKind.PERMISSION
         if self.status_code == 404:
             return FailureKind.NOT_FOUND
+        # The registry sends SHELL_NOT_FOUND with 422.
+        if self.status_code in (409, 422) and error_code == "SHELL_NOT_FOUND":
+            return FailureKind.SHELL_NOT_FOUND
         if self.status_code == 409:
             if error_code == "DEPENDENCY_UNRESOLVABLE":
                 return FailureKind.UNRESOLVABLE
-            if error_code == "SHELL_NOT_FOUND":
-                return FailureKind.SHELL_NOT_FOUND
             return FailureKind.INVALID
         if self.status_code in (400, 413, 415, 422, 429):
             return FailureKind.INVALID

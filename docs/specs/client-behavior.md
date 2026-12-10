@@ -319,8 +319,8 @@ binding reads the same result rather than re-deriving it.
 | `PERMISSION` | HTTP 401 / 403 |
 | `NOT_FOUND` | HTTP 404 |
 | `UNRESOLVABLE` | HTTP 409 + wire code `DEPENDENCY_UNRESOLVABLE` |
-| `SHELL_NOT_FOUND` | HTTP 409 + wire code `SHELL_NOT_FOUND` |
-| `INVALID` | HTTP 409 (other) / 400 / 413 / 415 / 422 / 429 |
+| `SHELL_NOT_FOUND` | HTTP 409 or 422 + wire code `SHELL_NOT_FOUND` (the registry sends 422) |
+| `INVALID` | HTTP 409 (other) / 400 / 413 / 415 / 422 (other) / 429 |
 | `INFRA` | HTTP ≥ 500, or transport failure (`NetworkError`) |
 | `GENERIC` | anything else |
 
