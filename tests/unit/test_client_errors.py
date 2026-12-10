@@ -21,6 +21,8 @@ def _err(status: int, code: str = "X", message: str = "m") -> RegistryError:
         (404, "X", FailureKind.NOT_FOUND),
         (409, "DEPENDENCY_UNRESOLVABLE", FailureKind.UNRESOLVABLE),
         (409, "SHELL_NOT_FOUND", FailureKind.SHELL_NOT_FOUND),
+        (422, "SHELL_NOT_FOUND", FailureKind.SHELL_NOT_FOUND),  # the status the registry sends
+        (404, "SHELL_NOT_FOUND", FailureKind.NOT_FOUND),
         (409, "VERSION_CONFLICT", FailureKind.INVALID),
         (400, "X", FailureKind.INVALID),
         (422, "X", FailureKind.INVALID),

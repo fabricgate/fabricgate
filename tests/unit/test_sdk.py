@@ -1751,7 +1751,7 @@ class _FakeRegistryClientShellNotFound(_FakeRegistryClientDepUnresolvable):
         from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
 
         raise RegistryError(
-            409,
+            422,
             ErrorResponse(error=ErrorDetail(code="SHELL_NOT_FOUND", message="Shell not found")),
         )
 
@@ -4708,6 +4708,29 @@ def test_push_registry_error(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) ->
     with pytest.raises(sdk_api.SDKError) as exc_info:
         sdk_api.push(tmp_path, token="tok", registry="http://test")
     assert exc_info.value.code == ExitKind.INVALID
+
+
+@pytest.mark.parametrize("add_platforms", [None, ["xc7z020/pynq"]])
+def test_push_shell_the_registry_does_not_have(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, add_platforms: list[str] | None
+) -> None:
+    """Publish Version and Add Platform answer 422 SHELL_NOT_FOUND when a shell_dependency does not resolve."""
+    from fabricgate.client.registry_client import RegistryError
+    from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+
+    def _refuse(*_a: object, **_kw: object) -> None:
+        raise RegistryError(422, ErrorResponse(error=ErrorDetail(code="SHELL_NOT_FOUND", message="no shell")))
+
+    class _Client(_FakePushRegistryClient):
+        publish_version = add_platform = _refuse  # type: ignore[assignment]
+
+    _write_push_project(tmp_path)
+    _patch_all_rc(monkeypatch, _Client)
+    monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg: None)
+
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.push(tmp_path, token="tok", registry="http://test", add_platforms=add_platforms)
+    assert exc_info.value.code == ExitKind.SHELL_NOT_FOUND
 
 
 # A successor that is not a bare version (a registry that sends a design ref) is shown as it is.
