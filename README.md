@@ -9,7 +9,7 @@
 
 FabricGate is a package registry for FPGA designs (bitstreams plus the metadata a runtime needs to load them). This repository contains the client side: the `fabricgate` CLI, the Python SDK, the shared data models, and the public API contracts. The hosted registry lives at `https://registry.fabricgate.dev`.
 
-> **Status: pre-1.0.** The registry lists a reference design and an index of community PYNQ overlays. Interfaces may still change before 1.0; every change to the public contracts, breaking ones included, is recorded in `docs/contracts/CHANGELOG.md`.
+> **Status: pre-1.0.** The registry lists a reference design, official [nanopynq](https://github.com/fabricgate/nanopynq) sample designs (Tang Nano 9K / 20K), and an index of community PYNQ overlays. Interfaces may still change before 1.0; every change to the public contracts, breaking ones included, is recorded in `docs/contracts/CHANGELOG.md`.
 
 ## Install
 
@@ -34,7 +34,7 @@ fabricgate pull fabricgate/hello:1.0.0 --platform tangnano9k/programmer
 openFPGALoader -b tangnano9k hello-1.0.0/hello.fs
 ```
 
-`fabricgate/hello` is the reference design, an LED counter for the Sipeed Tang Nano 9K; FabricGate does not write to the board itself. For a PYNQ board, pull with a platform such as `pynq-z2/pynq` and load the `.bit` with `pynq.Overlay`. Run `fabricgate search` to see what is published. The `--platform` value is `<board>/<runtime>`; the resolution rules, including the `generic-<device>` fallback, are in section 6 of `docs/specs/client-behavior.md`.
+`fabricgate/hello` is the reference design, an LED counter for the Sipeed Tang Nano 9K; the CLI does not write to the board itself (for official `nanopynq` sample designs on Tang Nano 9K / 20K, [fabricgate.dev](https://fabricgate.dev) also offers in-browser WebAssembly simulation and WebUSB SRAM programming in desktop Chrome or Edge). For a PYNQ board, pull with a platform such as `pynq-z2/pynq` and load the `.bit` with `pynq.Overlay`. Run `fabricgate search` to see what is published. The `--platform` value is `<board>/<runtime>`; the resolution rules, including the `generic-<device>` fallback, are in section 6 of `docs/specs/client-behavior.md`.
 
 ## What the CLI can do
 
