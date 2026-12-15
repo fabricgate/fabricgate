@@ -92,6 +92,18 @@ paths:
           - type: string
           - type: 'null'
           title: Runtime
+      - name: bitstream_type
+        in: query
+        required: false
+        schema:
+          anyOf:
+          - enum:
+            - shell
+            - partial
+            - standalone
+            type: string
+          - type: 'null'
+          title: Bitstream Type
       - name: tag
         in: query
         required: false

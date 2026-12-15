@@ -9,6 +9,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Added
+
+- `openapi.yaml` / `openapi.json`: added optional query parameter `bitstream_type` (`"shell" | "partial" | "standalone"`) to `GET /api/v1/designs` to filter catalog search results by bitstream type (`standalone` matches platforms whose stored `bitstream_type` is `null`). Additive only: existing query parameters and response schemas are unchanged.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
