@@ -14,7 +14,7 @@ from pydantic import BaseModel, ValidationError
 from fabricgate.client.puller import _version_detail_to_index
 from fabricgate.models.api import requests
 from fabricgate.models.api.responses import ApiPlatformEntry, LicenseCheckResponse
-from fabricgate.models.common import reject_control_and_bidi
+from fabricgate.models.common import reject_control_and_bidi, reject_document_control_and_bidi
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import parse_platform_manifest, top_level_file_refs
 
@@ -28,6 +28,9 @@ _ALWAYS_REFUSED = [
     "\u2066", "\u2067", "\u2068", "\u2069", "\ufeff",
     "\U000e0000", "\U000e0001", "\U000e0041", "\U000e007f",
 ]  # fmt: skip
+
+# Refused in every field too, but in one with a length limit or a pattern by pydantic, with its own message.
+_SURROGATES = ["\ud800", "\ud83d", "\udc00", "\udfff"]
 
 _LEGITIMATE = [
     "Plain ASCII: ~!@#$%^&*()_+-=[]{}|;',.?",
@@ -60,7 +63,7 @@ class TestRejectControlAndBidi:
     def test_covers_every_control_and_format_character(self) -> None:
         accepted = {"\u200c", "\u200d"}
         for char in map(chr, range(0x110000)):
-            if unicodedata.category(char) not in ("Cc", "Cf") or char in accepted:
+            if unicodedata.category(char) not in ("Cc", "Cf", "Cs") or char in accepted:
                 continue
             with pytest.raises(ValueError, match=_MESSAGE):
                 reject_control_and_bidi(char)
@@ -86,6 +89,25 @@ class TestRejectControlAndBidi:
 
     def test_none_passes(self) -> None:
         assert reject_control_and_bidi(None) is None
+
+    @pytest.mark.parametrize("options", [{}, {"allow_newlines": True}, {"allow_joiners": False}], ids=str)
+    @pytest.mark.parametrize("char", _SURROGATES, ids=_ids)
+    def test_refuses_a_lone_surrogate(self, char: str, options: dict[str, bool]) -> None:
+        assert not char.isprintable()  # otherwise the check would return before it looks at the category
+        with pytest.raises(ValueError, match=_MESSAGE) as exc:
+            reject_control_and_bidi(f"a{char}", **options)
+        assert f"(U+{ord(char):04X})" in str(exc.value)
+        assert str(exc.value).isprintable()
+
+    @pytest.mark.parametrize("char", [*_ALWAYS_REFUSED, *_SURROGATES], ids=_ids)
+    def test_documents_refuse(self, char: str) -> None:
+        with pytest.raises(ValueError, match=_MESSAGE) as exc:
+            reject_document_control_and_bidi(f"a\r\n{char}b")
+        assert f"(U+{ord(char):04X})" in str(exc.value)
+
+    @pytest.mark.parametrize("text", ["", "a\r\n\tb\n", *_LEGITIMATE], ids=_ids)
+    def test_documents_are_returned_unchanged(self, text: str) -> None:
+        assert reject_document_control_and_bidi(text) == text
 
 
 # ---------------------------------------------------------------------------
@@ -117,6 +139,32 @@ class TestDesignIndex:
     def test_accepts_legitimate_text(self, text: str) -> None:
         index = DesignIndex.model_validate(_index(summary=text, author=text, tags=[text]))
         assert (index.summary, index.author, index.tags) == (text, text, [text])
+
+    @pytest.mark.parametrize(
+        ("fields", "code_point"),
+        [({"author": "a\ud83d"}, "U+D83D"), ({"tags": ["ok\udc00"]}, "U+DC00")],
+        ids=["author", "tags"],
+    )
+    def test_refuses_a_lone_surrogate(self, fields: dict[str, Any], code_point: str) -> None:
+        """Refused by the model, not later by ``model_dump_json()``, which cannot encode it."""
+        with pytest.raises(ValidationError, match=_MESSAGE) as exc:
+            DesignIndex.model_validate(_index(**fields))
+        assert code_point in str(exc.value)
+
+    @pytest.mark.parametrize(
+        ("field", "text"),
+        [
+            ("summary", "a\ud83d"),
+            ("license", "MIT\ud83d"),
+            ("repository", "https://example.com/\ud83d"),
+            ("docs", "https://example.com/\ud83d"),
+        ],
+        ids=["summary", "license", "repository", "docs"],
+    )
+    def test_refuses_a_lone_surrogate_in_a_limited_field(self, field: str, text: str) -> None:
+        with pytest.raises(ValidationError) as exc:
+            DesignIndex.model_validate(_index(**{field: text}))
+        assert exc.value.errors()[0]["loc"] == (field,)
 
     @pytest.mark.parametrize("char", [*_ALWAYS_REFUSED, "\n", "\t", "\u200c", "\u200d"], ids=_ids)
     @pytest.mark.parametrize("url", ["https://exa{}mple.com/", "https://example.com/a{}b"])
@@ -294,6 +342,19 @@ class TestPlatformManifest:
         content = _with("nanopynq", ("notebook", "file"), "\u202e")
         assert len(top_level_file_refs(parse_platform_manifest(content, published=True))) == 3
 
+    @pytest.mark.parametrize("char", ["\ud83d", "\udc00"], ids=_ids)
+    @pytest.mark.parametrize(("runtime", "path"), _FREE_TEXT)
+    def test_refuses_a_lone_surrogate(self, runtime: str, path: _Path, char: str) -> None:
+        """A YAML escape can write one."""
+        with pytest.raises(ValidationError) as exc:
+            parse_platform_manifest(_with(runtime, path, char))
+        (error,) = exc.value.errors()
+        if path[0] in ("tool_requirements", "attestation", "dependencies"):  # a length limit or a pattern
+            assert error["type"] == "string_unicode"
+        else:
+            assert _MESSAGE in error["msg"]
+            assert f"U+{ord(char):04X}" in error["msg"]
+
     def test_health_check_parameter_names(self) -> None:
         data = copy.deepcopy(_MANIFESTS["linux-fpgamgr"])
         data["post_load"]["health_check"]["params"] = {"u\u202erl": "x"}
@@ -362,6 +423,17 @@ class TestRequests:
         with pytest.raises(ValidationError) as exc:
             model.model_validate({**base, field: f"a{char}b"})
         assert exc.value.errors()[0]["loc"] == (field,)
+
+    @pytest.mark.parametrize("char", _SURROGATES, ids=_ids)
+    @pytest.mark.parametrize(("model", "field", "base"), _ALL_FIELDS)
+    def test_refuses_a_lone_surrogate(
+        self, model: type[BaseModel], field: str, base: dict[str, Any], char: str
+    ) -> None:
+        with pytest.raises(ValidationError) as exc:
+            model.model_validate({**base, field: f"a{char}"})
+        assert exc.value.errors()[0]["loc"] == (field,)
+        if (model, field, base) in _DOCUMENT_FIELDS:
+            assert f"U+{ord(char):04X}" in str(exc.value)
 
     @pytest.mark.parametrize("char", ["\n", "\t"], ids=_ids)
     @pytest.mark.parametrize(("model", "field", "base"), _LINE_FIELDS)

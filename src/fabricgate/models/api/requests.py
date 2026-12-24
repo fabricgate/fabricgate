@@ -15,6 +15,7 @@ from fabricgate.models.common import (
     ProseText,
     SemVer,
     reject_control_and_bidi,
+    reject_document_control_and_bidi,
     reject_unsafe_html,
 )
 
@@ -46,21 +47,15 @@ def _storable_text(value: str) -> str:
         raise ValueError("must not contain NUL characters")
     try:
         value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise ValueError("must be valid Unicode text (unpaired surrogate)") from None
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"must be valid Unicode text (unpaired surrogate U+{ord(value[exc.start]):04X})") from None
     return value
 
 
 StorableText = Annotated[str, AfterValidator(_storable_text)]
 
 
-def _document_text(value: str) -> str:
-    """Check a whole document like prose, but accept the CRLF line ends of a file written on Windows."""
-    reject_control_and_bidi(value.replace("\r\n", "\n"), allow_newlines=True)
-    return value
-
-
-_DocumentText = Annotated[StorableText, AfterValidator(_document_text)]
+_DocumentText = Annotated[StorableText, AfterValidator(reject_document_control_and_bidi)]
 
 
 # ---------------------------------------------------------------------------
