@@ -986,6 +986,364 @@
         }
       }
     },
+    "/api/v1/namespaces/{namespace}/designs/{design}/readme": {
+      "put": {
+        "tags": [
+          "designs"
+        ],
+        "summary": "Update Design Readme",
+        "description": "Set the design's README by hand. Requires write access to the namespace.\n\nFrom then on a publish leaves the design's README as it is (each version still keeps\nthe README it was published with), and ``readme_edited_at`` of the design says when it\nwas set. ``DELETE`` gives the README back to the versions.\n\nThe README is Markdown of at most 1 MB in UTF-8 (413 past it); the request body, which\ncarries it as a JSON string, may be twice that. An empty string is kept: the design\nshows no README.",
+        "operationId": "update_design_readme_api_v1_namespaces__namespace__designs__design__readme_put",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Namespace"
+            }
+          },
+          {
+            "name": "design",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Design"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DesignReadmeUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignReadmeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "designs"
+        ],
+        "summary": "Reset Design Readme",
+        "description": "Give the design's README back to the versions. Requires write access, or ``platform:admin``.\n\nThe README becomes that of the latest version (the highest ``X.Y.Z`` not yanked)\npublished with one, or ``null`` when there is none, and follows publishes again.\nOn a README that was not set by hand it does the same: one left over from a version\nyanked since is replaced.",
+        "operationId": "reset_design_readme_api_v1_namespaces__namespace__designs__design__readme_delete",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Namespace"
+            }
+          },
+          {
+            "name": "design",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Design"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DesignReadmeResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/namespaces/{namespace}/designs/{design}/playground-cells/{runtime}": {
+      "get": {
+        "tags": [
+          "designs"
+        ],
+        "summary": "Get Design Playground Cells",
+        "description": "The notebook's initial cells the design has for *runtime* (public). 404 when it has none.\n\nThe cells are set by the namespace's members apart from the versions: they are not part\nof any signed artifact, and a client must never run one without the reader asking for it.",
+        "operationId": "get_design_playground_cells_api_v1_namespaces__namespace__designs__design__playground_cells__runtime__get",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Namespace"
+            }
+          },
+          {
+            "name": "design",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Design"
+            }
+          },
+          {
+            "name": "runtime",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runtime"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaygroundCellsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "put": {
+        "tags": [
+          "designs"
+        ],
+        "summary": "Put Design Playground Cells",
+        "description": "Set the design's initial cells for *runtime* (``nanopynq`` or ``pynq``), replacing any it had.\n\nRequires write access to the namespace. The body's ``runtime`` must be the one in the\npath (400). At most 20 cells (422), and the document — ``schema``, ``runtime`` and\n``cells`` as compact JSON in UTF-8 — at most 64 KiB (413).",
+        "operationId": "put_design_playground_cells_api_v1_namespaces__namespace__designs__design__playground_cells__runtime__put",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Namespace"
+            }
+          },
+          {
+            "name": "design",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Design"
+            }
+          },
+          {
+            "name": "runtime",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runtime"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaygroundCellsRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaygroundCellsResponse"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "designs"
+        ],
+        "summary": "Delete Design Playground Cells",
+        "description": "Delete the design's initial cells for *runtime*. Requires write access, or ``platform:admin``.\n\n204 whether or not there were any; the notebook then starts from its generated cells.",
+        "operationId": "delete_design_playground_cells_api_v1_namespaces__namespace__designs__design__playground_cells__runtime__delete",
+        "parameters": [
+          {
+            "name": "namespace",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Namespace"
+            }
+          },
+          {
+            "name": "design",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Design"
+            }
+          },
+          {
+            "name": "runtime",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Runtime"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorResponse"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/namespaces/{namespace}/designs/{design}/versions/{version}/platforms/{board_id}/{runtime}": {
       "get": {
         "tags": [
@@ -5087,6 +5445,25 @@
         "title": "ApiPlatformEntry",
         "description": "Platform entry enriched with artifact list for API responses.\n\nOverrides the strict ``PlatformEntry`` (local Design Index validation)\nto tolerate unknown fields when parsed from the wire (ADR-014)."
       },
+      "ApiPlaygroundCell": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "source"
+        ],
+        "title": "ApiPlaygroundCell",
+        "description": "A cell as the registry returns it.\n\nApart from the strict ``PlaygroundCell`` so that a released client reads a response\nwith a field or a ``kind`` added later (ADR-014): it skips a kind it does not know."
+      },
       "ArtifactInfo": {
         "properties": {
           "filename": {
@@ -5623,6 +6000,18 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "readme_edited_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readme Edited At"
           }
         },
         "type": "object",
@@ -5632,7 +6021,52 @@
           "created_at"
         ],
         "title": "DesignDetailResponse",
-        "description": "``GET /api/v1/namespaces/{ns}/designs/{d}`` response."
+        "description": "``GET /api/v1/namespaces/{ns}/designs/{d}`` response.\n\n``readme_edited_at`` is set while the README was set by hand (``PUT .../readme``) and\n``null`` while it follows the latest version's."
+      },
+      "DesignReadmeResponse": {
+        "properties": {
+          "readme": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readme"
+          },
+          "readme_edited_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Readme Edited At"
+          }
+        },
+        "type": "object",
+        "title": "DesignReadmeResponse",
+        "description": "The design's README after ``PUT`` / ``DELETE .../readme``."
+      },
+      "DesignReadmeUpdateRequest": {
+        "properties": {
+          "readme": {
+            "type": "string",
+            "title": "Readme"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "readme"
+        ],
+        "title": "DesignReadmeUpdateRequest",
+        "description": "``PUT /api/v1/namespaces/{ns}/designs/{d}/readme`` — set the design's README by hand.\n\nMarkdown, at most 1 MB in UTF-8 (``413`` past it). An empty string is kept as it is:\nthe design then shows no README until the next ``PUT`` or a ``DELETE``."
       },
       "DesignStatsResponse": {
         "properties": {
@@ -6389,6 +6823,98 @@
         ],
         "title": "PlatformAddResponse",
         "description": "``POST .../platforms/{device}/{runtime}`` (incremental publish)."
+      },
+      "PlaygroundCell": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "markdown",
+              "code"
+            ],
+            "title": "Kind"
+          },
+          "source": {
+            "type": "string",
+            "title": "Source"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "kind",
+          "source"
+        ],
+        "title": "PlaygroundCell",
+        "description": "One initial cell: Markdown text to read, or code the reader may run."
+      },
+      "PlaygroundCellsRequest": {
+        "properties": {
+          "schema": {
+            "type": "string",
+            "const": "fabricgate-playground/v1",
+            "title": "Schema"
+          },
+          "runtime": {
+            "type": "string",
+            "enum": [
+              "nanopynq",
+              "pynq"
+            ],
+            "title": "Runtime"
+          },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/PlaygroundCell"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Cells"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "schema",
+          "runtime",
+          "cells"
+        ],
+        "title": "PlaygroundCellsRequest",
+        "description": "``PUT .../designs/{d}/playground-cells/{runtime}`` — the notebook's initial cells for one runtime.\n\n``runtime`` must be the one in the path. The whole document is at most 64 KiB (``413`` past it)."
+      },
+      "PlaygroundCellsResponse": {
+        "properties": {
+          "schema": {
+            "type": "string",
+            "title": "Schema"
+          },
+          "runtime": {
+            "type": "string",
+            "title": "Runtime"
+          },
+          "cells": {
+            "items": {
+              "$ref": "#/components/schemas/ApiPlaygroundCell"
+            },
+            "type": "array",
+            "title": "Cells"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "schema",
+          "runtime",
+          "cells",
+          "updated_at"
+        ],
+        "title": "PlaygroundCellsResponse",
+        "description": "``GET`` / ``PUT .../designs/{d}/playground-cells/{runtime}`` response."
       },
       "PublishResponse": {
         "properties": {

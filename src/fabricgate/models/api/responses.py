@@ -170,7 +170,11 @@ class VersionSummary(ApiResponseModel):
 
 
 class DesignDetailResponse(ApiResponseModel):
-    """``GET /api/v1/namespaces/{ns}/designs/{d}`` response."""
+    """``GET /api/v1/namespaces/{ns}/designs/{d}`` response.
+
+    ``readme_edited_at`` is set while the README was set by hand (``PUT .../readme``) and
+    ``null`` while it follows the latest version's.
+    """
 
     name: DesignName
     summary: str | None = None
@@ -182,6 +186,36 @@ class DesignDetailResponse(ApiResponseModel):
     readme: str | None = None
     versions: list[VersionSummary]
     created_at: datetime
+    readme_edited_at: datetime | None = None
+
+
+class DesignReadmeResponse(ApiResponseModel):
+    """The design's README after ``PUT`` / ``DELETE .../readme``."""
+
+    readme: str | None = None
+    readme_edited_at: datetime | None = None
+
+
+class ApiPlaygroundCell(ApiResponseModel):
+    """A cell as the registry returns it.
+
+    Apart from the strict ``PlaygroundCell`` so that a released client reads a response
+    with a field or a ``kind`` added later (ADR-014): it skips a kind it does not know.
+    """
+
+    kind: str
+    source: str
+
+
+class PlaygroundCellsResponse(ApiResponseModel):
+    """``GET`` / ``PUT .../designs/{d}/playground-cells/{runtime}`` response."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    schema_: str = Field(alias="schema")
+    runtime: str
+    cells: list[ApiPlaygroundCell]
+    updated_at: datetime
 
 
 class VersionDetailResponse(ApiResponseModel):
