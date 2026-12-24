@@ -10,7 +10,7 @@ import re
 import ssl
 import traceback
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
@@ -24,6 +24,7 @@ from pydantic import BaseModel, ValidationError
 
 from fabricgate.client.errors import FailureKind
 from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
+from fabricgate.models.api.requests import PLAYGROUND_SCHEMA, PlaygroundCell
 from fabricgate.models.api.responses import (
     ApiKeyCreateResponse,
     ApiKeyListResponse,
@@ -35,6 +36,7 @@ from fabricgate.models.api.responses import (
     DependenciesResponse,
     DeprecateResponse,
     DesignDetailResponse,
+    DesignReadmeResponse,
     DesignStatsResponse,
     LicenseCheckResponse,
     LoginResponse,
@@ -43,6 +45,7 @@ from fabricgate.models.api.responses import (
     NamespaceStatsResponse,
     OAuthTokenResponse,
     PlatformAddResponse,
+    PlaygroundCellsResponse,
     PublishResponse,
     QuotaResponse,
     SearchResponse,
@@ -1333,6 +1336,64 @@ class RegistryClient:
         batch = _parse(BatchDeprecateResponse, resp)
         _check_batch_results("batch-deprecate", versions, batch.results)
         return batch
+
+    # ---- Design content (README, playground cells) ----
+
+    def update_design_readme(self, namespace: str, design: str, readme: str) -> DesignReadmeResponse:
+        """Set the design's README by hand; a publish then leaves it as it is, until it is reset."""
+        resp = self._request(
+            "PUT",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/readme",
+            json={"readme": readme},
+        )
+        return _parse(DesignReadmeResponse, resp)
+
+    def reset_design_readme(self, namespace: str, design: str) -> DesignReadmeResponse:
+        """Give the design's README back to its versions: it becomes the latest version's, or ``None``."""
+        resp = self._request("DELETE", f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/readme")
+        return _parse(DesignReadmeResponse, resp)
+
+    def get_playground_cells(self, namespace: str, design: str, runtime: str) -> PlaygroundCellsResponse:
+        """The notebook's initial cells the design has for *runtime*; a ``RegistryError`` (404) when it has none."""
+        resp = self._request(
+            "GET",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/playground-cells/{_seg(runtime)}",
+        )
+        return _parse(PlaygroundCellsResponse, resp)
+
+    def update_playground_cells(
+        self,
+        namespace: str,
+        design: str,
+        runtime: str,
+        cells: Sequence[PlaygroundCell | Mapping[str, Any]],
+        schema: str = PLAYGROUND_SCHEMA,
+    ) -> PlaygroundCellsResponse:
+        """Set the design's initial cells for *runtime*, replacing any it had.
+
+        A cell is a ``PlaygroundCell`` or a mapping with its ``kind`` and ``source``. The registry
+        validates the request (``PlaygroundCellsRequest``); nothing is checked before it is sent.
+        """
+        body: dict[str, Any] = {
+            "schema": schema,
+            "runtime": runtime,
+            "cells": [
+                cell.model_dump(mode="json") if isinstance(cell, PlaygroundCell) else dict(cell) for cell in cells
+            ],
+        }
+        resp = self._request(
+            "PUT",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/playground-cells/{_seg(runtime)}",
+            json=body,
+        )
+        return _parse(PlaygroundCellsResponse, resp)
+
+    def delete_playground_cells(self, namespace: str, design: str, runtime: str) -> None:
+        """Delete the design's initial cells for *runtime*; no error when it had none."""
+        self._request(
+            "DELETE",
+            f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/playground-cells/{_seg(runtime)}",
+        )
 
     # ---- Namespace ----
 

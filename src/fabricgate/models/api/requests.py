@@ -25,6 +25,30 @@ SponsorTier = Literal["platinum", "gold", "silver"]
 # Free text the registry stores and shows to people: no HTML markup or JavaScript.
 _PlainText = Annotated[str, AfterValidator(reject_unsafe_html)]
 
+PLAYGROUND_SCHEMA = "fabricgate-playground/v1"
+PlaygroundSchema = Literal["fabricgate-playground/v1"]
+# The runtimes a browser notebook exists for, or is planned for.
+PlaygroundRuntime = Literal["nanopynq", "pynq"]
+PLAYGROUND_RUNTIMES: tuple[str, ...] = ("nanopynq", "pynq")
+MAX_PLAYGROUND_CELLS = 20
+# Of the document (``schema``, ``runtime`` and ``cells`` as compact JSON), in UTF-8. The registry
+# checks it and answers ``413`` past it; the models do not.
+MAX_PLAYGROUND_CELLS_BYTES = 64 * 1024
+
+
+def _storable_text(value: str) -> str:
+    """Refuse text PostgreSQL cannot hold: a NUL character, or a surrogate that is not UTF-8."""
+    if "\x00" in value:
+        raise ValueError("must not contain NUL characters")
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("must be valid Unicode text (unpaired surrogate)") from None
+    return value
+
+
+StorableText = Annotated[str, AfterValidator(_storable_text)]
+
 
 # ---------------------------------------------------------------------------
 # Auth requests
@@ -110,6 +134,40 @@ class NamespaceUpdateRequest(FabricGateModel):
         if self.display_name is None and self.description is None:
             raise ValueError("Give display_name, description or both")
         return self
+
+
+# ---------------------------------------------------------------------------
+# Design content (README, playground cells)
+# ---------------------------------------------------------------------------
+
+
+class DesignReadmeUpdateRequest(FabricGateModel):
+    """``PUT /api/v1/namespaces/{ns}/designs/{d}/readme`` — set the design's README by hand.
+
+    Markdown, at most 1 MB in UTF-8 (``413`` past it). An empty string is kept as it is:
+    the design then shows no README until the next ``PUT`` or a ``DELETE``.
+    """
+
+    readme: StorableText
+
+
+class PlaygroundCell(FabricGateModel):
+    """One initial cell: Markdown text to read, or code the reader may run."""
+
+    kind: Literal["markdown", "code"]
+    source: StorableText
+
+
+class PlaygroundCellsRequest(FabricGateModel):
+    """``PUT .../designs/{d}/playground-cells/{runtime}`` — the notebook's initial cells for one runtime.
+
+    ``runtime`` must be the one in the path. The whole document is at most 64 KiB (``413`` past it).
+    """
+
+    # No populate_by_name: ``schema_`` in a request is an unknown field, refused like any other.
+    schema_: PlaygroundSchema = Field(alias="schema")
+    runtime: PlaygroundRuntime
+    cells: list[PlaygroundCell] = Field(min_length=1, max_length=MAX_PLAYGROUND_CELLS)
 
 
 # ---------------------------------------------------------------------------
