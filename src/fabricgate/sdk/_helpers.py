@@ -76,6 +76,7 @@ def _registry_errors() -> Iterator[None]:
 # Shown in "Invalid design ref" errors, so the user sees what to type.
 _REF_WITH_VERSION = "<namespace>/<design>:<version>"
 _REF_OPTIONAL_VERSION = "<namespace>/<design>[:<version>]"
+_REF_WITHOUT_VERSION = "<namespace>/<design>"
 
 
 def _parse_design_ref(design_ref: str) -> tuple[str, str, str]:

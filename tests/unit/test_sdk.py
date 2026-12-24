@@ -4493,6 +4493,15 @@ def test_design_ref_optional_version_error_shows_the_expected_format(design_ref:
     assert str(exc_info.value) == f"Invalid design ref: {design_ref} (expected <namespace>/<design>[:<version>])"
 
 
+@pytest.mark.parametrize("bad_ref", ["blink", "alice/blink:", "123-bad!/design"])
+def test_watch_design_ref_error_shows_the_format_without_version(bad_ref: str) -> None:
+    """watch takes no version in the ref, so the hint must not offer [:<version>]."""
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.watch(bad_ref, registry="http://127.0.0.1:9")
+    assert str(exc_info.value) == f"Invalid design ref: {bad_ref} (expected <namespace>/<design>)"
+    assert exc_info.value.code == ExitKind.INVALID
+
+
 def test_validate_design_name_error_shows_the_expected_format() -> None:
     from fabricgate.sdk._helpers import _validate_design_name
 
