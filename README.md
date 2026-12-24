@@ -44,6 +44,7 @@ openFPGALoader -b tangnano9k hello-1.0.0/hello.fs
 | `pull`, `verify`, `list` | download with digest verification, re-verify, inspect the local cache (`list --remote [--namespace <ns>]` lists designs on the registry) |
 | `build`, `push`, `yank`, `deprecate` | publish your own designs (`build` generates the Platform Manifest and Design Index from a build directory) |
 | `login`, `logout`, `token`, `quota`, `webhook`, `license-check` | account, automation and policy helpers |
+| `bridge` | let a web page you pair with use the Jupyter kernels of a board on your LAN, through `127.0.0.1` (see section 3.15 of `docs/specs/cli-specification.md`) |
 
 `fabricgate --json` gives machine-readable output for every command.
 

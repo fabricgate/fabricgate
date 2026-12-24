@@ -11,6 +11,7 @@ import click
 import yaml
 
 from fabricgate._version import __version__
+from fabricgate.cli.commands.bridge import bridge_cmd
 from fabricgate.cli.commands.build import build_cmd
 from fabricgate.cli.commands.deprecate import deprecate_cmd
 from fabricgate.cli.commands.diff import diff_cmd
@@ -124,6 +125,7 @@ main.add_command(deprecate_cmd)
 main.add_command(license_check_cmd)
 main.add_command(diff_cmd)
 main.add_command(watch_cmd)
+main.add_command(bridge_cmd)
 
 
 if __name__ == "__main__":

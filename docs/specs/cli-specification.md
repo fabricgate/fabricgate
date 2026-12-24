@@ -1587,6 +1587,104 @@ Disclaimer: License compliance is the publisher's and user's responsibility.
 
 ---
 
+### 3.15 `fabricgate bridge`
+
+ブラウザから LAN 上の Jupyter サーバー（PYNQ ボードなど）のカーネル API を使うための、ローカル中継サーバーを起動する。`127.0.0.1` だけで待ち受け、許可した Origin のページからの REST と WebSocket を `--target` へ中継する。Ctrl+C か SIGTERM まで動き続ける。レジストリには接続しない。
+
+```
+fabricgate bridge --target <url> [--token <token> | --password <password>] [--port <port>] [--allow-origin <origin>]... [--timeout <seconds>]
+```
+
+**Options:**
+
+| Option | Env Var | Default | Description |
+|---|---|---|---|
+| `--target` | `FG_BRIDGE_TARGET` | （必須） | 中継先の Jupyter サーバー。`http://` か `https://` の URL で、ポートとベースパスを付けられる（例: `http://pynq.local:9090`）。URL 内の認証情報・クエリ・フラグメントは exit 3 |
+| `--token` | `FG_BRIDGE_TOKEN` | （なし） | Jupyter のトークン。コマンドライン引数はプロセス一覧に出るため、環境変数を推奨 |
+| `--password` | `FG_BRIDGE_PASSWORD` | （なし） | Jupyter のパスワード（パスワードログインのサーバー用）。環境変数を推奨。`--token` と同時に指定すると exit 3（環境変数で渡した値も含む） |
+| `--port` | — | `0` | `127.0.0.1` の待ち受けポート。`0` は空いているポートを自動で選ぶ |
+| `--allow-origin` | — | `https://fabricgate.dev` | 中継を許可するブラウザの Origin。複数回指定可能。指定すると既定値は含まれなくなる。`https://host[:port]` か、`http://localhost[:port]` / `http://127.0.0.1[:port]` だけを受け付ける。`*`・`null`・パス付き（末尾の `/` も）は exit 3 |
+| `--timeout` | — | `30.0` | 中継先への接続と応答のタイムアウト（秒） |
+
+**Behavior:**
+
+待ち受けを始める前に、中継先へログイン（`--password` のとき）して `GET /api/kernels` が 200 を返すことを確かめる。
+
+```
+$ FG_BRIDGE_TOKEN=<token> fabricgate bridge --target http://pynq.local:9090
+
+FabricGate bridge listening on http://127.0.0.1:43127
+  Upstream:        http://pynq.local:9090
+  Allowed origins: https://fabricgate.dev
+  Pairing code:    ABCD-2345  (works once; enter it in the browser)
+Press Ctrl+C to stop.
+```
+
+停止すると stderr に `Bridge stopped.` を出す。
+
+**`--json` 出力（`fabricgate --json bridge ...`。起動時に 1 行）:**
+
+```json
+{"protocol": "fabricgate-bridge/v1", "url": "http://127.0.0.1:43127", "port": 43127, "target": "http://pynq.local:9090", "allowed_origins": ["https://fabricgate.dev"], "pairing_code": "ABCD-2345"}
+```
+
+**ローカルプロトコル（`fabricgate-bridge/v1`）:**
+
+| Method | Path | 認証 | 説明 |
+|---|---|---|---|
+| GET | `/bridge/health` | なし | `{"ok": true, "protocol": "fabricgate-bridge/v1", "paired": <bool>}` |
+| POST | `/bridge/pair` | ペアリングコード | `{"code": "ABCD-2345"}` を送ると `{"token": "..."}`（セッショントークン）を返す |
+| POST | `/bridge/ws-ticket` | セッショントークン | `{"kernel_id": "<id>"}` を送ると `{"ticket": "...", "expires_in": 30}` を返す |
+| GET, POST | `/api/kernels` | セッショントークン | カーネルの一覧と起動。POST の本文は無しか `{"name": "<kernel name>"}` だけ |
+| GET, DELETE | `/api/kernels/<id>` | セッショントークン | カーネルの情報と終了 |
+| POST | `/api/kernels/<id>/interrupt`, `/api/kernels/<id>/restart` | セッショントークン | カーネルの中断と再起動。本文は付けられない |
+| GET（WebSocket） | `/api/kernels/<id>/channels?ticket=<ticket>[&session_id=<id>]` | チケット | カーネルのチャネル。ブラウザの WebSocket API は `Authorization` を付けられないため、チケットで認証する |
+
+- `Host` と `Origin` の検査は、認証が「なし」のものも含めて全エンドポイントで行う
+- セッショントークンは `Authorization: Bearer <token>` で送る
+- 本文付きの要求には `Content-Type: application/json`、POST には `Content-Length` が要る（本文が無い場合は `0`）
+- 1 接続で 1 要求だけを処理する（`Connection: close`）
+- `/api/kernels` 以下の REST は中継先のステータスと本文をそのまま返す。ただし中継先の 401 / 403 / 3xx は 502 にする（ブラウザがセッショントークンの失効と取り違えないため）
+
+ブリッジ自身のエラーは `{"error": "<code>", "message": "..."}` で返す:
+
+| Status | `error` |
+|---|---|
+| 400 | `bad_request` |
+| 401 | `unauthorized` |
+| 403 | `forbidden_host`, `forbidden_origin`, `invalid_code`, `already_paired`, `pairing_locked`, `invalid_ticket` |
+| 404 / 405 | `not_found` / `method_not_allowed` |
+| 408 | `request_timeout` |
+| 411 / 413 / 415 | `length_required` / `body_too_large` / `unsupported_media_type` |
+| 426 | `upgrade_required`, `unsupported_websocket_version` |
+| 431 | `headers_too_large` |
+| 501 | `transfer_encoding_unsupported` |
+| 502 | `upstream_unreachable`, `upstream_auth_failed` |
+| 503 | `busy` |
+| 504 | `upstream_timeout` |
+
+**セキュリティモデル:**
+
+- **待ち受け**: `127.0.0.1` 固定。変更するオプションは無い
+- **Host**: `127.0.0.1:<port>` か `localhost:<port>` 以外は 403（DNS リバインディング対策）
+- **Origin**: HTTP と WebSocket の両方で必須。許可リストと完全一致しなければ 403 で、CORS ヘッダーも返さない。`Access-Control-Allow-Origin` に `*` や `null` を返すことは無い
+- **ペアリングコード**: 起動ごとに乱数で作り、1 回だけ使える。5 回間違えるとロックする。使用後やロック後にペアリングし直すには、ブリッジを再起動する。セッショントークンはブリッジの停止まで有効
+- **チケット**: 1 回限りで、有効期間は 30 秒。発行時に指定したカーネル以外には使えない（別のカーネルに使っても消費される）
+- **パス**: 上の表に無いパス（`/api/contents`・`/terminals`・`/files` など）は 404 で、中継先には送らない。パスはパーセントデコードせずに照合するため、`..` や `%2f` を含むものも 404 になる
+- **上限**: ヘッダー 16 KiB、本文 64 KiB、同時接続 64、要求の受信 10 秒、中継先の REST 応答 4 MiB。WebSocket は 300 秒間どちらからも通信が無ければ閉じる。`Transfer-Encoding` は受け付けない
+- **中継先の認証情報**: トークン・パスワード・Cookie は、ブラウザへの応答にもログ（`--verbose`）にも出さない。中継先のリダイレクトには従わず、環境変数のプロキシ設定も使わない。`https://` の証明書は検証する
+
+> **注意:** ペアリングしたページは、中継先のカーネルで任意のコードを実行できる。パスの制限はブリッジが中継する API を絞るもので、カーネルの中で動くコードは制限しない。信頼するページの Origin だけを許可すること。`http://` の中継先とは平文で通信し、トークンやパスワードも平文で流れる。信頼できるネットワークで使うこと。
+
+**Exit codes:**
+- 0: Ctrl+C / SIGTERM による正常な停止
+- 3: Invalid（不正な `--target` / `--port` / `--allow-origin` / `--timeout` / 認証情報の値、`--token` と `--password` の同時指定）
+- 4: 中継先に接続できない / 中継先が認証情報を拒否した / 中継先が `/api/kernels` に 200 を返さない / ローカルポートで待ち受けできない
+
+> 注: `--target` の省略や、数値でない `--port` / `--timeout` は Click の usage error（exit 2）になる。中継先による認証の拒否は、レジストリの権限エラーではないため 2 ではなく 4 になる。
+
+---
+
 ## 4. Local Cache Structure
 
 ```
