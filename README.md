@@ -133,8 +133,11 @@ The registry server is operated as a hosted service and its implementation is no
 ## Contributing, security, license
 
 - [CONTRIBUTING.md](CONTRIBUTING.md) — development setup, tests, pull requests
+- [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) — Contributor Covenant 2.1
 - [SECURITY.md](SECURITY.md) — how to report a vulnerability
 - [LICENSE](LICENSE) — MIT
+
+The license covers the code in this repository. Use of the hosted service (`fabricgate.dev` and the registry) is subject to its [Terms of Service](https://fabricgate.dev/terms) and [Privacy Policy](https://fabricgate.dev/privacy).
 
 ## Verifying what you install
 

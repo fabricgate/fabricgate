@@ -1,0 +1,52 @@
+name: Bug report
+description: Something in the CLI, the SDK or the contracts does not work as documented
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for taking the time to report this.
+        Do not report security vulnerabilities here; see the [security policy](https://github.com/fabricgate/fabricgate/security/policy).
+        Remove tokens, API keys and personal data from anything you paste.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: What went wrong, in a sentence or two.
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Steps to reproduce
+      description: The exact commands or SDK calls, with the full error text. `--verbose` helps.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: fabricgate version
+      description: Output of `fabricgate --version`.
+      placeholder: fabricgate, version 0.14.0
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: OS and Python version
+      placeholder: Ubuntu 24.04, Python 3.12.4
+    validations:
+      required: true
