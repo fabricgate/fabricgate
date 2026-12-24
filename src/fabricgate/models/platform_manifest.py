@@ -19,6 +19,7 @@ from pydantic import (
     TypeAdapter,
     ValidationError,
     ValidationInfo,
+    field_validator,
     model_validator,
 )
 
@@ -28,9 +29,14 @@ from fabricgate.models.common import (
     DesignRef,
     DeviceFamily,
     FabricGateModel,
+    LineText,
     PlatformId,
+    ProseText,
     SemVer,
+    UrlText,
+    is_published,
     load_yaml,
+    reject_control_and_bidi,
 )
 
 logger = logging.getLogger(__name__)
@@ -85,7 +91,7 @@ def _warn_unknown_bitstream_extension(runtime: str, filename: str) -> None:
 class ArtifactRef(FabricGateModel):
     """Reference to a single artifact file."""
 
-    file: str
+    file: LineText
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
@@ -94,14 +100,9 @@ class ArtifactRef(FabricGateModel):
 TOP_LEVEL_FILE_REFS = ("simulation", "notebook", "ui")
 
 
-def _is_published(info: ValidationInfo) -> bool:
-    """Whether the manifest is already in the registry (``parse_platform_manifest(published=True)``)."""
-    return isinstance(info.context, dict) and info.context.get("published") is True
-
-
-def _is_artifact_ref(value: object) -> bool:
+def _is_artifact_ref(value: object, info: ValidationInfo) -> bool:
     try:
-        ArtifactRef.model_validate(value)
+        ArtifactRef.model_validate(value, context=info.context)
     except ValidationError:
         return False
     return True
@@ -110,18 +111,18 @@ def _is_artifact_ref(value: object) -> bool:
 class KernelModule(FabricGateModel):
     """Kernel module reference (linux-fpgamgr)."""
 
-    file: str
+    file: LineText
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
-    module_name: str
+    module_name: LineText
 
 
 class Interface(FabricGateModel):
     """Declared IP interface (informational)."""
 
-    name: str
-    type: str
-    base: str | None = None
-    description: str | None = None
+    name: LineText
+    type: LineText
+    base: LineText | None = None
+    description: ProseText | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -133,7 +134,7 @@ class Dependency(FabricGateModel):
     """Platform Manifest dependency entry."""
 
     name: DesignName
-    version: str = Field(
+    version: LineText = Field(
         pattern=r"^(\*|[~^]?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)([ <>=!]+.+)?)$",
         max_length=256,
     )
@@ -176,6 +177,8 @@ class ShellDependency(FabricGateModel):
     )
 
 
+# The license-check response shares this model, so its text is checked for control and invisible format
+# characters by PlatformManifestBase, not here: what is already published must stay readable.
 class ToolRequirement(FabricGateModel):
     """Tool requirement metadata (informational)."""
 
@@ -195,7 +198,7 @@ class Attestation(FabricGateModel):
     bundle: str = Field(
         pattern=r"^[A-Za-z0-9._-]{1,256}$",
     )
-    transparency_log_url: str = Field(
+    transparency_log_url: UrlText = Field(
         pattern=r"^https://",
         max_length=512,
     )
@@ -284,15 +287,28 @@ class PlatformManifestBase(FabricGateModel):
         """
         if not isinstance(data, dict):
             return data
-        if _is_published(info):
+        if is_published(info):
             return {
                 key: value
                 for key, value in data.items()
-                if key not in TOP_LEVEL_FILE_REFS or (key in cls.model_fields and _is_artifact_ref(value))
+                if key not in TOP_LEVEL_FILE_REFS or (key in cls.model_fields and _is_artifact_ref(value, info))
             }
         if unsupported := [name for name in TOP_LEVEL_FILE_REFS if name in data and name not in cls.model_fields]:
             raise ValueError(f"{', '.join(unsupported)} is not supported for runtime '{data.get('runtime')}'")
         return data
+
+    @field_validator("tool_requirements")
+    @classmethod
+    def tool_requirements_no_control_or_bidi(
+        cls, v: list[ToolRequirement], info: ValidationInfo
+    ) -> list[ToolRequirement]:
+        """Reject control and invisible format characters; published manifests are not checked."""
+        if not is_published(info):
+            for requirement in v:
+                reject_control_and_bidi(requirement.min_version)
+                reject_control_and_bidi(requirement.edition)
+                reject_control_and_bidi(requirement.note, allow_newlines=True)
+        return v
 
     @model_validator(mode="after")
     def validate_shell_dependency_consistency(self) -> Self:
@@ -328,7 +344,7 @@ class PynqManifest(PlatformManifestBase):
 
     runtime: Literal["pynq"] = "pynq"
     artifacts: PynqArtifacts
-    pynq_version: str | None = None
+    pynq_version: LineText | None = None
 
 
 # ---------------------------------------------------------------------------
@@ -339,14 +355,14 @@ class PynqManifest(PlatformManifestBase):
 class HealthCheck(FabricGateModel):
     """Post-load health check definition."""
 
-    type: str
-    params: dict[str, str]
+    type: LineText
+    params: dict[LineText, LineText]
 
 
 class PostLoad(FabricGateModel):
     """Actions to execute after FPGA programming."""
 
-    services: list[str] = Field(default_factory=list)
+    services: list[LineText] = Field(default_factory=list)
     health_check: HealthCheck | None = None
 
 
@@ -363,7 +379,7 @@ class LinuxFpgamgrManifest(PlatformManifestBase):
 
     runtime: Literal["linux-fpgamgr"] = "linux-fpgamgr"
     artifacts: LinuxFpgamgrArtifacts
-    kernel_version: str | None = None
+    kernel_version: LineText | None = None
     post_load: PostLoad | None = None
 
 
@@ -437,7 +453,7 @@ class NanopynqManifest(PlatformManifestBase):
     @model_validator(mode="after")
     def check_wasm_extension(self, info: ValidationInfo) -> Self:
         """``simulation`` must be the platform's only ``.wasm`` file; published manifests are not checked."""
-        if _is_published(info):
+        if is_published(info):
             return self
         if self.simulation is not None and not _is_wasm(self.simulation.file):
             raise ValueError(f"nanopynq simulation file '{self.simulation.file}' must end in '.wasm'")
@@ -457,7 +473,7 @@ class NanopynqManifest(PlatformManifestBase):
     @model_validator(mode="after")
     def check_notebook_extension(self, info: ValidationInfo) -> Self:
         """``notebook`` must be the platform's only ``.ipynb`` file; published manifests are not checked."""
-        if _is_published(info):
+        if is_published(info):
             return self
         if self.notebook is not None and not _is_ipynb(self.notebook.file):
             raise ValueError(f"nanopynq notebook file '{self.notebook.file}' must end in '.ipynb'")
@@ -477,7 +493,7 @@ class NanopynqManifest(PlatformManifestBase):
     @model_validator(mode="after")
     def check_ui_extension(self, info: ValidationInfo) -> Self:
         """``ui`` must be the platform's only ``.fgui.json`` file; published manifests are not checked."""
-        if _is_published(info):
+        if is_published(info):
             return self
         # Lowercase only, unlike .wasm and .ipynb: a client finds the document by this exact suffix.
         if self.ui is not None and (not self.ui.file.endswith(_FGUI_SUFFIX) or self.ui.file == _FGUI_SUFFIX):
@@ -563,6 +579,7 @@ def parse_platform_manifest(content: str, *, published: bool = False) -> Platfor
     *published*: the manifest is already in the registry (pull, verify). A ``device_family``
     string that is not in board ID form is then read as ``None`` instead of refused: push
     accepted any string before the form was checked (#243), and readers do not use the value.
+    Text is not checked for control and invisible format characters either.
     """
     data = load_yaml(content)
     if published and isinstance(data, dict) and isinstance(data.get("device_family"), str):

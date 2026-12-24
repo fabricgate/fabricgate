@@ -290,6 +290,7 @@ platforms:
 | `license` identifier not in the published SPDX license list | Warning |
 | `repository` / `docs`, if present, must be `http://` or `https://` URLs without whitespace, control characters, or a user name or password before the host (they are shown as links) | Error |
 | `summary` and each of `tags` must not contain HTML markup or JavaScript (`<tag`, `on…=`, `javascript:`, `vbscript:`) | Error |
+| `summary`, `author`, `license`, each of `tags`, `repository`, `docs` and `speed_grade` must not contain control characters (Unicode `Cc`, line feeds and tabs included), invisible or bidirectional format characters (`Cf`), U+2028 or U+2029. U+200C and U+200D are accepted, except in `repository` and `docs` | Error (not checked by `pull`) |
 | `summary` max 200 chars | Error |
 | `tags` max 10 items | Error |
 | `speed_grade.tested` should include `speed_grade.min` | Warning |

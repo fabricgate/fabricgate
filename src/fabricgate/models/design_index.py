@@ -5,18 +5,21 @@ from __future__ import annotations
 import logging
 from typing import Annotated
 
-from pydantic import AfterValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import AfterValidator, ConfigDict, Field, ValidationInfo, field_validator, model_validator
 
 from fabricgate.models.common import (
     DesignName,
     FabricGateModel,
+    LineText,
     PlatformId,
     SemVer,
     SHA256Digest,
     SpdxExpression,
     SpeedGrade,
     find_unknown_spdx_ids,
+    is_published,
     load_yaml,
+    reject_control_and_bidi,
     reject_unsafe_html,
 )
 from fabricgate.models.platform_manifest import ShellDependency
@@ -58,13 +61,13 @@ class DesignIndex(FabricGateModel):
     version: SemVer
     summary: str | None = Field(default=None, max_length=200)
     license: SpdxExpression | None = None
-    author: str | None = None
+    author: LineText | None = None
     # Shown as links (web UI, CLI), so only http(s): no javascript:, file: or data: URLs (#47).
     # No user name or password before the host, and no spaces or control characters anywhere.
     repository: str | None = Field(default=None, pattern=_HTTP_LINK)
     docs: str | None = Field(default=None, pattern=_HTTP_LINK)
-    # Each tag is checked for HTML markup and JavaScript, as summary is.
-    tags: list[Annotated[str, AfterValidator(reject_unsafe_html)]] = Field(default_factory=list, max_length=10)
+    # Each tag is checked for HTML markup, JavaScript and control characters, as summary is.
+    tags: list[Annotated[LineText, AfterValidator(reject_unsafe_html)]] = Field(default_factory=list, max_length=10)
     platforms: list[PlatformEntry] = Field(min_length=1)
 
     @field_validator("summary", mode="before")
@@ -73,6 +76,32 @@ class DesignIndex(FabricGateModel):
         """Reject HTML markup and JavaScript in the summary field."""
         if isinstance(v, str):
             return reject_unsafe_html(v)
+        return v
+
+    @field_validator("summary", "license")
+    @classmethod
+    def text_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters."""
+        return reject_control_and_bidi(v)
+
+    @field_validator("repository", "docs")
+    @classmethod
+    def link_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject the control and invisible format characters that the pattern accepts, joiners included."""
+        return reject_control_and_bidi(v, allow_joiners=False)
+
+    @field_validator("platforms")
+    @classmethod
+    def speed_grades_no_control_or_bidi(cls, v: list[PlatformEntry], info: ValidationInfo) -> list[PlatformEntry]:
+        """Reject control and invisible format characters in the speed grades.
+
+        Checked here, not in ``SpeedGrade``: API responses share that model, and published ones must stay readable.
+        """
+        if not is_published(info):
+            for entry in v:
+                if entry.speed_grade is not None:
+                    for grade in (entry.speed_grade.min, *entry.speed_grade.tested):
+                        reject_control_and_bidi(grade)
         return v
 
     @model_validator(mode="after")
