@@ -73,33 +73,39 @@ def _registry_errors() -> Iterator[None]:
 # Design ref parsing and validation
 # ---------------------------------------------------------------------------
 
+# Shown in "Invalid design ref" errors, so the user sees what to type.
+_REF_WITH_VERSION = "<namespace>/<design>:<version>"
+_REF_OPTIONAL_VERSION = "<namespace>/<design>[:<version>]"
+
 
 def _parse_design_ref(design_ref: str) -> tuple[str, str, str]:
-    namespace, design, version = _parse_design_ref_optional_version(design_ref)
+    namespace, design, version = _parse_design_ref_optional_version(design_ref, expected=_REF_WITH_VERSION)
     if version is None:
-        raise SDKError(f"Invalid design ref: {design_ref}", code=ExitKind.INVALID)
+        raise SDKError(f"Invalid design ref: {design_ref} (expected {_REF_WITH_VERSION})", code=ExitKind.INVALID)
     return namespace, design, version
 
 
-def _parse_design_ref_optional_version(design_ref: str) -> tuple[str, str, str | None]:
+def _parse_design_ref_optional_version(
+    design_ref: str, *, expected: str = _REF_OPTIONAL_VERSION
+) -> tuple[str, str, str | None]:
     version: str | None = None
     name = design_ref
     if ":" in design_ref:
         name, version = design_ref.split(":", 1)
         if not version:
-            raise SDKError(f"Invalid design ref: {design_ref}", code=ExitKind.INVALID)
+            raise SDKError(f"Invalid design ref: {design_ref} (expected {expected})", code=ExitKind.INVALID)
     parts = name.split("/", 1)
     if len(parts) != 2 or not parts[0] or not parts[1]:
-        raise SDKError(f"Invalid design ref: {design_ref}", code=ExitKind.INVALID)
+        raise SDKError(f"Invalid design ref: {design_ref} (expected {expected})", code=ExitKind.INVALID)
     namespace, design = parts
 
-    _validate_design_name(namespace, design, design_ref)
+    _validate_design_name(namespace, design, design_ref, expected=expected)
 
     if version is not None:
         try:
             _SEMVER_ADAPTER.validate_python(version)
         except ValidationError as exc:
-            raise SDKError(f"Invalid design ref: {design_ref}", code=ExitKind.INVALID) from exc
+            raise SDKError(f"Invalid design ref: {design_ref} (expected {expected})", code=ExitKind.INVALID) from exc
 
     return namespace, design, version
 
@@ -111,11 +117,11 @@ def _validate_namespace_name(namespace: str) -> None:
         raise SDKError(f"Invalid namespace: {namespace}", code=ExitKind.INVALID) from exc
 
 
-def _validate_design_name(namespace: str, design: str, raw_ref: str) -> None:
+def _validate_design_name(namespace: str, design: str, raw_ref: str, *, expected: str = _REF_OPTIONAL_VERSION) -> None:
     try:
         _DESIGN_NAME_ADAPTER.validate_python(f"{namespace}/{design}")
     except ValidationError as exc:
-        raise SDKError(f"Invalid design ref: {raw_ref}", code=ExitKind.INVALID) from exc
+        raise SDKError(f"Invalid design ref: {raw_ref} (expected {expected})", code=ExitKind.INVALID) from exc
 
 
 def _validate_semver(version: str) -> None:

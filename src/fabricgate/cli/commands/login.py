@@ -25,21 +25,26 @@ def login_cmd(obj: dict[str, object], registry: str | None) -> None:
     to_stderr = bool(obj["json"])
     click.echo(f"Using registry: {reg}\n", err=to_stderr)
 
+    waiting = False
+
     def _on_user_code(verification_uri: str, user_code: str) -> None:
+        nonlocal waiting
         # Both come from the registry's response: no control characters to the terminal.
         click.echo("To authenticate, visit:", err=to_stderr)
         click.echo(f"  {sanitize(verification_uri)}", err=to_stderr)
         click.echo(f"  and enter code: {sanitize(user_code)}\n", err=to_stderr)
         click.echo("Waiting for authorization ...", nl=False, err=to_stderr)
+        waiting = True
 
     try:
         result = sdk_api.login(
             registry=reg,
             on_user_code=_on_user_code,
         )
-    # Not sdk_errors(): the "Waiting for authorization ..." line needs its " ✗" first.
+    # Not sdk_errors(): the "Waiting for authorization ..." line, once printed, needs its " ✗" first.
     except sdk_api.SDKError as exc:
-        click.echo(" ✗", err=to_stderr)
+        if waiting:
+            click.echo(" ✗", err=to_stderr)
         click.echo(sanitize_lines(str(exc)), err=True)
         raise click.exceptions.Exit(exit_code_for(exc)) from exc
 
