@@ -58,6 +58,14 @@ StorableText = Annotated[str, AfterValidator(_storable_text)]
 _DocumentText = Annotated[StorableText, AfterValidator(reject_document_control_and_bidi)]
 
 
+def _readme_text(value: str) -> str:
+    """Drop the one BOM that some editors write at the start of a file, then check the rest as a document."""
+    return reject_document_control_and_bidi(value.removeprefix("\ufeff"))
+
+
+_ReadmeText = Annotated[StorableText, AfterValidator(_readme_text)]
+
+
 # ---------------------------------------------------------------------------
 # Auth requests
 # ---------------------------------------------------------------------------
@@ -180,7 +188,7 @@ class DesignReadmeUpdateRequest(FabricGateModel):
     the design then shows no README until the next ``PUT`` or a ``DELETE``.
     """
 
-    readme: _DocumentText
+    readme: _ReadmeText
 
 
 class PlaygroundCell(FabricGateModel):

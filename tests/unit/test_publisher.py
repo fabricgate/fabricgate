@@ -16,7 +16,9 @@ from fabricgate.client.publisher import PublishError, collect_artifacts, load_de
 from fabricgate.models.api.requests import DesignReadmeUpdateRequest
 
 _REFUSED = {
-    "bom": ("\ufeff# Blink\n", "\ufeff"),
+    "double-bom": ("\ufeff\ufeff# Blink\n", "\ufeff"),
+    "mid-text-bom": ("# Bl\ufeffink\n", "\ufeff"),
+    "leading-and-later-bom": ("\ufeff# Blink\n\ufeff", "\ufeff"),
     "zero-width-space": ("# Bl\u200bink\n", "\u200b"),
     "bidi-override": ("# Blink\n\nsafe\u202eexe\n", "\u202e"),
     "escape": ("# Blink\x1b[2J\n", "\x1b"),
@@ -82,7 +84,17 @@ def test_sends_an_accepted_readme_unchanged(project: Path, text: str) -> None:
     assert DesignReadmeUpdateRequest(readme=text).readme == text
 
 
-@pytest.mark.parametrize("name", ["bom", "zero-width-space", "bidi-override"])
+@pytest.mark.parametrize("text", _ACCEPTED.values(), ids=_ACCEPTED)
+def test_strips_a_single_leading_bom(project: Path, text: str) -> None:
+    content = b"\xef\xbb\xbf" + text.encode()
+    (project / "README.md").write_bytes(content)
+    index, _ = load_design_index(project)
+    assert collect_artifacts(project, index)["readme"] == text.encode()
+    assert DesignReadmeUpdateRequest(readme=content.decode()).readme == text
+    assert (project / "README.md").read_bytes() == content  # the file on disk is not changed
+
+
+@pytest.mark.parametrize("name", ["double-bom", "mid-text-bom", "zero-width-space", "bidi-override"])
 def test_push_sends_nothing(project: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
     sent: list[httpx2.Request] = []
 

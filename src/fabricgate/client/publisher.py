@@ -233,10 +233,11 @@ def collect_artifacts(
         except UnicodeDecodeError as exc:
             raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
         try:
-            reject_document_control_and_bidi(readme_text)
+            # One leading BOM, which some editors write, is dropped, as DesignReadmeUpdateRequest does.
+            reject_document_control_and_bidi(readme_text.removeprefix("\ufeff"))
         except ValueError as exc:
             raise PublishError(f"{readme_path}: {exc}") from None
-        files["readme"] = readme
+        files["readme"] = readme.removeprefix(b"\xef\xbb\xbf")
 
     platform_keys = [str(entry.platform) for entry in index.platforms]
     if repeated := sorted({key for key in platform_keys if platform_keys.count(key) > 1}):

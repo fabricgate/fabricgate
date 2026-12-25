@@ -460,6 +460,30 @@ class TestRequests:
             with pytest.raises(ValidationError, match=_MESSAGE):
                 model.model_validate({**base, field: text})
 
+    @pytest.mark.parametrize(("model", "field", "base"), [f for f in _ALL_FIELDS if f[1] != "readme"])
+    def test_other_fields_refuse_a_leading_bom(self, model: type[BaseModel], field: str, base: dict[str, Any]) -> None:
+        with pytest.raises(ValidationError, match=r"U\+FEFF"):
+            model.model_validate({**base, field: "\ufeffa"})
+
+    @pytest.mark.parametrize(("text", "stripped"), [("\ufeff# Title\n", "# Title\n"), ("\ufeff", "")])
+    def test_a_readme_loses_a_single_leading_bom(self, text: str, stripped: str) -> None:
+        assert requests.DesignReadmeUpdateRequest(readme=text).readme == stripped
+
+    @pytest.mark.parametrize("text", ["\ufeff\ufeff# Title\n", "# Ti\ufefftle\n", "\ufeff# Title\n\ufeff"], ids=_ids)
+    def test_a_readme_refuses_any_other_bom(self, text: str) -> None:
+        with pytest.raises(ValidationError, match=r"U\+FEFF"):
+            requests.DesignReadmeUpdateRequest(readme=text)
+
+    @pytest.mark.parametrize("value", [1, None, b"# Title\n", ["# Title\n"]], ids=repr)
+    def test_a_readme_must_be_a_string(self, value: object) -> None:
+        with pytest.raises(ValidationError) as exc:
+            requests.DesignReadmeUpdateRequest.model_validate({"readme": value})
+        assert exc.value.errors()[0]["loc"] == ("readme",)
+
+    def test_the_readme_schema_is_a_plain_string(self) -> None:
+        schema = requests.DesignReadmeUpdateRequest.model_json_schema()
+        assert schema["properties"]["readme"] == {"title": "Readme", "type": "string"}
+
     @pytest.mark.parametrize("text", _LEGITIMATE, ids=_ids)
     @pytest.mark.parametrize(("model", "field", "base"), _ALL_FIELDS)
     def test_accepts_legitimate_text(self, model: type[BaseModel], field: str, base: dict[str, Any], text: str) -> None:
