@@ -265,7 +265,7 @@ paths:
         \ request is rejected with 413 (``PAYLOAD_TOO_LARGE``):\n- an artifact sent\
         \ as an ``artifact:`` part, or uploaded beforehand through\n  ``POST .../designs/{design}/uploads``:\
         \ 256 MB\n- the README: 1 MB\n- an attestation bundle: 1 MB\n- the Design\
-        \ Index, and each Platform Manifest: 256 KiB\n- the whole request: 512 MB\n\
+        \ Index, and each Platform Manifest: 16 KiB\n- the whole request: 512 MB\n\
         - 64 parts"
       operationId: publish_version_api_v1_namespaces__namespace__designs__design__versions__version__post
       parameters:
@@ -979,7 +979,7 @@ paths:
         \ prefix.\n\nLimits, past which the request is rejected with 413 (``PAYLOAD_TOO_LARGE``):\n\
         - an artifact sent as an ``artifact:`` part, or uploaded beforehand through\n\
         \  ``POST .../designs/{design}/uploads``: 256 MB\n- an attestation bundle:\
-        \ 1 MB\n- the Platform Manifest: 256 KiB\n- the whole request: 512 MB\n- 64\
+        \ 1 MB\n- the Platform Manifest: 16 KiB\n- the whole request: 512 MB\n- 64\
         \ parts"
       operationId: add_platform_api_v1_namespaces__namespace__designs__design__versions__version__platforms__board_id___runtime__post
       parameters:

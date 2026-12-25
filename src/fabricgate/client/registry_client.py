@@ -196,7 +196,7 @@ MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 """Largest JSON or Platform Manifest response the client reads.
 
-A generous bound on reading either. The specs limit a Platform Manifest to 256 KiB on upload
+A generous bound on reading either. The specs limit a Platform Manifest to 16 KiB on upload
 (docs/specs/client-behavior.md §3.3) and set no size for a JSON response; the largest bounded field
 in one is the 1 MB README in a version or design detail, which stays under this limit even with
 every character escaped.

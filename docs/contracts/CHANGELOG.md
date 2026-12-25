@@ -17,6 +17,10 @@ That tag is the version of these contracts. The OpenAPI documents keep
 - `fabricgate.models.api.requests`: `DesignReadmeUpdateRequest`, `PlaygroundCell` and `PlaygroundCellsRequest`, with `PLAYGROUND_SCHEMA`, `PLAYGROUND_RUNTIMES`, `MAX_PLAYGROUND_CELLS` and `MAX_PLAYGROUND_CELLS_BYTES`. The request models refuse unknown fields (`schema_` in place of `schema` included), and a README or a cell `source` with a NUL character or an unpaired surrogate. They do not check the two size limits, which the registry answers with `413`. `fabricgate.models.api.responses`: `DesignReadmeResponse`, `ApiPlaygroundCell` and `PlaygroundCellsResponse`, which ignore unknown fields as the other response models do.
 - `RegistryClient.update_design_readme()` / `reset_design_readme()` send `PUT` / `DELETE .../designs/{design}/readme`, and `get_playground_cells()` / `update_playground_cells()` / `delete_playground_cells()` send `GET` / `PUT` / `DELETE .../designs/{design}/playground-cells/{runtime}`. They send the request without validating it first, as the other methods do. None is part of `RegistryClientProtocol`, and no CLI command or `fabricgate.sdk` function uses them yet.
 
+### Changed
+
+- **BREAKING (registry limit)**: the Design Index (`index`) and each Platform Manifest (`manifest`) part of Publish Version and Add Platform is limited to 16 KiB, down from 256 KiB. A request with a larger one is rejected with `413` (`PAYLOAD_TOO_LARGE`), so a publish whose index or manifest is between 16 KiB and 256 KiB, accepted before, is now refused. `openapi.yaml` / `openapi.json` (the descriptions of the two operations) and client-behavior.md §3.3 state the new limit. Only the two descriptions change in the OpenAPI documents: no path, parameter or schema changes. The CLI and SDK do not check this size before sending, so the registry's `413` is what reports it (exit 3). `MAX_RESPONSE_BYTES` (8 MiB), the client's bound on reading a JSON or Platform Manifest response, is unchanged; only its comment names the new upload limit. Versions published earlier with a larger index or manifest still pull.
+
 ## [0.14.0] - 2026-12-11
 
 ### Added
