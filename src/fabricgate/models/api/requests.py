@@ -9,9 +9,13 @@ from pydantic import AfterValidator, EmailStr, Field, field_validator, model_val
 
 from fabricgate.models.common import (
     FabricGateModel,
+    LineText,
     NamespaceName,
     PlatformId,
+    ProseText,
     SemVer,
+    reject_control_and_bidi,
+    reject_document_control_and_bidi,
     reject_unsafe_html,
 )
 
@@ -22,8 +26,9 @@ from fabricgate.models.common import (
 NamespaceStatus = Literal["active", "reserved", "verified", "suspended"]
 SponsorTier = Literal["platinum", "gold", "silver"]
 
-# Free text the registry stores and shows to people: no HTML markup or JavaScript.
-_PlainText = Annotated[str, AfterValidator(reject_unsafe_html)]
+# Free text the registry stores and shows to people: no HTML markup or JavaScript, and no control or
+# invisible format characters except line feeds and tabs.
+_PlainText = Annotated[ProseText, AfterValidator(reject_unsafe_html)]
 
 PLAYGROUND_SCHEMA = "fabricgate-playground/v1"
 PlaygroundSchema = Literal["fabricgate-playground/v1"]
@@ -42,12 +47,23 @@ def _storable_text(value: str) -> str:
         raise ValueError("must not contain NUL characters")
     try:
         value.encode("utf-8")
-    except UnicodeEncodeError:
-        raise ValueError("must be valid Unicode text (unpaired surrogate)") from None
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"must be valid Unicode text (unpaired surrogate U+{ord(value[exc.start]):04X})") from None
     return value
 
 
 StorableText = Annotated[str, AfterValidator(_storable_text)]
+
+
+_DocumentText = Annotated[StorableText, AfterValidator(reject_document_control_and_bidi)]
+
+
+def _readme_text(value: str) -> str:
+    """Drop the one BOM that some editors write at the start of a file, then check the rest as a document."""
+    return reject_document_control_and_bidi(value.removeprefix("\ufeff"))
+
+
+_ReadmeText = Annotated[StorableText, AfterValidator(_readme_text)]
 
 
 # ---------------------------------------------------------------------------
@@ -79,7 +95,7 @@ class ReservedNamespaceVerifyRequest(FabricGateModel):
 class ArtifactUploadItem(FabricGateModel):
     """One artifact the client intends to upload directly to object storage."""
 
-    filename: str = Field(min_length=1, max_length=255, pattern=r"^[^/\\]+$")
+    filename: LineText = Field(min_length=1, max_length=255, pattern=r"^[^/\\]+$")
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     size: int = Field(ge=0)
 
@@ -110,6 +126,18 @@ class NamespaceCreateRequest(FabricGateModel):
             return reject_unsafe_html(v)
         return v
 
+    @field_validator("display_name")
+    @classmethod
+    def display_name_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters."""
+        return reject_control_and_bidi(v)
+
+    @field_validator("description")
+    @classmethod
+    def description_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters, except line feeds and tabs."""
+        return reject_control_and_bidi(v, allow_newlines=True)
+
 
 class NamespaceUpdateRequest(FabricGateModel):
     """``PATCH /api/v1/namespaces/{ns}`` — change the display name, the description or both.
@@ -128,6 +156,18 @@ class NamespaceUpdateRequest(FabricGateModel):
         if isinstance(v, str):
             return reject_unsafe_html(v)
         return v
+
+    @field_validator("display_name")
+    @classmethod
+    def display_name_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters."""
+        return reject_control_and_bidi(v)
+
+    @field_validator("description")
+    @classmethod
+    def description_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters, except line feeds and tabs."""
+        return reject_control_and_bidi(v, allow_newlines=True)
 
     @model_validator(mode="after")
     def at_least_one_field(self) -> NamespaceUpdateRequest:
@@ -148,14 +188,14 @@ class DesignReadmeUpdateRequest(FabricGateModel):
     the design then shows no README until the next ``PUT`` or a ``DELETE``.
     """
 
-    readme: StorableText
+    readme: _ReadmeText
 
 
 class PlaygroundCell(FabricGateModel):
     """One initial cell: Markdown text to read, or code the reader may run."""
 
     kind: Literal["markdown", "code"]
-    source: StorableText
+    source: _DocumentText
 
 
 class PlaygroundCellsRequest(FabricGateModel):
@@ -302,6 +342,12 @@ class ApiKeyCreateRequest(FabricGateModel):
             return reject_unsafe_html(v)
         return v
 
+    @field_validator("name")
+    @classmethod
+    def name_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters."""
+        return reject_control_and_bidi(v)
+
 
 class ApiKeyUpdateRequest(FabricGateModel):
     """``PATCH /api/v1/users/me/api-keys/{key_id}`` — only the fields sent change.
@@ -319,6 +365,12 @@ class ApiKeyUpdateRequest(FabricGateModel):
         if isinstance(v, str):
             return reject_unsafe_html(v)
         return v
+
+    @field_validator("name")
+    @classmethod
+    def name_no_control_or_bidi(cls, v: str | None) -> str | None:
+        """Reject control and invisible format characters."""
+        return reject_control_and_bidi(v)
 
 
 # ---------------------------------------------------------------------------

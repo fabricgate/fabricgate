@@ -183,7 +183,11 @@ def build_cmd(
     inputs = _collect_inputs(
         directory, hwh_path_opt, namespace=namespace, semver=semver, tags=tags, known=_known_design(append_to)
     )
-    index_yaml, manifest_yaml = _render_stubs(inputs)
+    try:
+        index_yaml, manifest_yaml = _render_stubs(inputs)
+    except ValidationError as exc:  # an interface name of the HWH that the manifest does not accept
+        click.echo(f"Error: The generated manifest.yaml would be rejected by push: {exc}", err=True)
+        exit_with(FailureKind.INVALID)
     if append_to is not None:
         index_yaml = _append_platform(*append_to, inputs.platform_id)
     _check_pushable(index_yaml, manifest_yaml)

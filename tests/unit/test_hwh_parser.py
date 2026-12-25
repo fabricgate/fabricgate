@@ -881,16 +881,17 @@ class TestBuildCmdBoardResolution:
         assert "Board DB match: zcu104 (evil?" in result.output
         assert not any(c in result.output for c in _CONTROLS), result.output
 
-    def test_dry_run_yaml_is_printed_without_control_characters(
+    def test_an_interface_name_with_control_characters_is_refused(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
-        """Interface names come from the .hwh and pass push's checks; the --dry-run preview replaces their controls."""
+        """Interface names come from the .hwh; push would refuse these, and the message does not repeat them."""
         iface = ParsedInterface(name=_EVIL, vlnv="xilinx.com:interface:aximm_rtl:1.0", protocol="AXI4LITE")
         info = HwhInfo(None, "xc7z020clg400-1", "xc7z020", "clg400", [iface])
         result = _invoke_build(tmp_path, monkeypatch, info, ["--dry-run"], _BUILD_INPUT)
 
-        assert result.exit_code == 0, result.output
-        assert "--- generic-xc7z020/pynq/manifest.yaml ---" in result.output
+        assert result.exit_code == 3, result.output
+        assert "The generated manifest.yaml would be rejected by push" in result.output
+        assert "--- generic-xc7z020/pynq/manifest.yaml ---" not in result.output
         assert not any(c in result.output for c in _CONTROLS), result.output
 
     def test_parse_error_exits_1(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

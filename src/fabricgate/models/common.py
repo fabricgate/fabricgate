@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from typing import IO, Annotated, Any
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, ValidationInfo
 
 # ---------------------------------------------------------------------------
 # HTML safety
@@ -52,6 +53,89 @@ def reject_unsafe_html(value: str | None) -> str | None:
     if _UNSAFE_HTML_RE.search(value):
         raise ValueError("HTML tags and unsafe content are not permitted in this field")
     return value
+
+
+# ---------------------------------------------------------------------------
+# Control and invisible characters
+# ---------------------------------------------------------------------------
+
+# ZERO WIDTH NON-JOINER (Persian and Indic scripts) and ZERO WIDTH JOINER (emoji sequences).
+_JOINERS = "\u200c\u200d"
+
+
+def _is_control_or_format(char: str) -> bool:
+    # Cs: a lone surrogate, which UTF-8 cannot encode. Zl / Zp: LINE SEPARATOR and PARAGRAPH SEPARATOR.
+    # The tag block is spelled out because its unassigned code points are not Cf, though they are as
+    # invisible as the others.
+    return unicodedata.category(char) in ("Cc", "Cf", "Cs", "Zl", "Zp") or "\U000e0000" <= char <= "\U000e007f"
+
+
+def reject_control_and_bidi(
+    value: str | None, *, allow_newlines: bool = False, allow_joiners: bool = True
+) -> str | None:
+    """Raise ``ValueError`` if *value* contains characters that can spoof how a terminal or a UI shows it.
+
+    Rejects:
+
+    * Control characters (``Cc``: C0, DEL and C1). *allow_newlines* accepts a line feed and a tab,
+      but not a carriage return, which lets a terminal overwrite the line.
+    * Format characters (``Cf``): bidirectional overrides, isolates and marks, zero-width spaces,
+      tag characters, etc. U+200C and U+200D are accepted, unless *allow_joiners* is false (URLs).
+    * The line and paragraph separators U+2028 and U+2029.
+    * Lone surrogates (``Cs``), which cannot be encoded as UTF-8.
+    """
+    if value is None or value.isprintable():  # none of the refused characters is printable
+        return value
+    allowed = ("\n\t" if allow_newlines else "") + (_JOINERS if allow_joiners else "")
+    refused = [char for char in set(value) if char not in allowed and _is_control_or_format(char)]
+    if refused:
+        # The code point, never the character itself: the message is shown in a terminal.
+        raise ValueError(
+            f"Control and invisible format characters are not permitted in this field (U+{ord(min(refused)):04X})"
+        )
+    return value
+
+
+def reject_document_control_and_bidi(value: str) -> str:
+    """Check a whole document (a README, a notebook cell) like prose, but accept the CRLF line ends of Windows."""
+    reject_control_and_bidi(value.replace("\r\n", "\n"), allow_newlines=True)
+    return value
+
+
+def is_published(info: ValidationInfo) -> bool:
+    """Whether the data is already in the registry (validation context ``{"published": True}``)."""
+    return isinstance(info.context, dict) and info.context.get("published") is True
+
+
+def _line_text(value: str, info: ValidationInfo) -> str:
+    if not is_published(info):
+        reject_control_and_bidi(value)
+    return value
+
+
+def _prose_text(value: str, info: ValidationInfo) -> str:
+    if not is_published(info):
+        reject_control_and_bidi(value, allow_newlines=True)
+    return value
+
+
+def _url_text(value: str, info: ValidationInfo) -> str:
+    if not is_published(info):
+        reject_control_and_bidi(value, allow_joiners=False)
+    return value
+
+
+# Data already in the registry is not checked, so it stays readable. Response models must not use these
+# types: they have no such context. On a nullable field with a ``pattern`` or ``max_length``, use a
+# ``field_validator`` instead: pydantic would drop the pattern from the JSON Schema, or change the error type.
+LineText = Annotated[str, AfterValidator(_line_text)]
+"""One line of publisher text without control or invisible format characters."""
+
+ProseText = Annotated[str, AfterValidator(_prose_text)]
+"""Like ``LineText``, with line feeds and tabs accepted."""
+
+UrlText = Annotated[str, AfterValidator(_url_text)]
+"""Like ``LineText``, with U+200C and U+200D refused too."""
 
 
 # ---------------------------------------------------------------------------

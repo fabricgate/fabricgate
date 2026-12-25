@@ -784,6 +784,7 @@ tool_requirements:
 | `device_family` of partial must match `device_family` of shell (resolved via Board DB) | Error |
 | All platforms in a Design Index must share the same `bitstream_type` | Error (publish-time) |
 | `tool_requirements[].tool` must match `^[a-z][a-z0-9-]*$` | Error |
+| Free text and file names must not contain control characters (Unicode `Cc`), invisible or bidirectional format characters (`Cf`, except U+200C and U+200D), lone surrogates (`Cs`), U+2028 or U+2029. `interfaces[].description` and `tool_requirements[].note` may contain line feeds and tabs; `attestation.transparency_log_url` may not contain U+200C or U+200D | Error (not checked for a published manifest) |
 | All artifact files must exist in the manifest directory | Error (local validation) |
 | `interfaces` entries should have unique `name` | Warning |
 | `artifacts.bitstream.file` の拡張子が runtime の既知拡張子 allowlist 外（§2.9, ADR-011） | Warning |

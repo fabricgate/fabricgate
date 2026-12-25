@@ -117,7 +117,9 @@ def _version_detail_to_index(data: dict[str, Any]) -> DesignIndex:
         data["platforms"] = [{k: v for k, v in p.items() if k in PlatformEntry.model_fields} for p in data["platforms"]]
     # Only what pull uses: a summary, tags or links the current schema would reject (e.g. versions
     # published before #47 with non-http(s) links) must not make pull fail.
-    return DesignIndex.model_validate({k: data[k] for k in ("schema", "name", "version", "platforms") if k in data})
+    return DesignIndex.model_validate(
+        {k: data[k] for k in ("schema", "name", "version", "platforms") if k in data}, context={"published": True}
+    )
 
 
 def _validate_artifact_filename(artifact_name: str, *, context: str) -> Path:

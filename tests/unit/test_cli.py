@@ -5269,6 +5269,40 @@ def _make_build_args(tmp_path: Path, mode: str) -> list[str]:
     return ["build", str(src), "--npq", str(npq), "--version", "1.0.0"]
 
 
+def test_build_refuses_an_interface_name_with_a_bidi_override(tmp_path: Path) -> None:
+    """Exit 3 with a message, not a traceback, as for anything else push would reject."""
+    args = _make_build_args(tmp_path, "hwh")
+    hwh = tmp_path / "proj" / "design.hwh"
+    interfaces = '<EXTERNALINTERFACES><BUSINTERFACE NAME="a\u202eb"/></EXTERNALINTERFACES>'
+    text = hwh.read_text(encoding="utf-8").replace("<EXTERNALINTERFACES/>", interfaces)
+    hwh.write_text(text, encoding="utf-8")
+    result = CliRunner().invoke(main, args, input="myns/blink\n1.0.0\npynq\n\n\n")
+    assert result.exit_code == 3, result.output
+    assert "The generated manifest.yaml would be rejected by push" in result.stderr
+    assert "U+202E" in result.stderr
+    assert "\u202e" not in result.output
+
+
+def test_push_refuses_a_bidi_override_before_sending(tmp_path: Path, monkeypatch) -> None:
+    def _no_request(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("push must not reach the registry")
+
+    monkeypatch.setattr(httpx2.Client, "send", _no_request)
+    monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_not_a_real_key")
+    index = {
+        "schema": "fabricgate-index/v1",
+        "name": "ns/blink",
+        "version": "1.0.0",
+        "summary": "safe\u202eexe",
+        "platforms": [{"platform": "pynq-z2/pynq", "digest": "sha256:" + "a" * 64}],
+    }
+    (tmp_path / "fabricgate-index.yaml").write_text(json.dumps(index), encoding="utf-8")
+    result = CliRunner().invoke(main, ["push", str(tmp_path)])
+    assert result.exit_code == 3, result.output
+    assert "U+202E" in result.output
+    assert "\u202e" not in result.output
+
+
 @pytest.mark.parametrize("mode", ["hwh", "npq"])
 @pytest.mark.parametrize(
     ("exc", "expected_code"),

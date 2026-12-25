@@ -21,7 +21,7 @@ from fabricgate.client.validator import (
     sha256_digest,
     sha256_hex,
 )
-from fabricgate.models.common import has_yaml_anchors_or_aliases, load_yaml
+from fabricgate.models.common import has_yaml_anchors_or_aliases, load_yaml, reject_document_control_and_bidi
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import (
     TOP_LEVEL_FILE_REFS,
@@ -229,10 +229,15 @@ def collect_artifacts(
         if len(readme) > MAX_README_BYTES:
             raise PublishError(f"{readme_path} is larger than {MAX_README_BYTES} bytes")
         try:
-            readme.decode("utf-8")
+            readme_text = readme.decode("utf-8")
         except UnicodeDecodeError as exc:
             raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
-        files["readme"] = readme
+        try:
+            # One leading BOM, which some editors write, is dropped, as DesignReadmeUpdateRequest does.
+            reject_document_control_and_bidi(readme_text.removeprefix("\ufeff"))
+        except ValueError as exc:
+            raise PublishError(f"{readme_path}: {exc}") from None
+        files["readme"] = readme.removeprefix(b"\xef\xbb\xbf")
 
     platform_keys = [str(entry.platform) for entry in index.platforms]
     if repeated := sorted({key for key in platform_keys if platform_keys.count(key) > 1}):
