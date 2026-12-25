@@ -107,8 +107,8 @@ URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest �
 | アーティファクト 1 件 | 256 MB |
 | attestation bundle 1 件 | 1 MB |
 | README | 1 MB |
-| Design Index（`index`） | 256 KiB |
-| Platform Manifest 1 件（`manifest`） | 256 KiB |
+| Design Index（`index`） | 16 KiB |
+| Platform Manifest 1 件（`manifest`） | 16 KiB |
 | リクエスト総量 | 512 MB |
 | パート数 | 64 |
 

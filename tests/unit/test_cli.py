@@ -3720,6 +3720,36 @@ def test_login_json_failure_keeps_stdout_empty(monkeypatch) -> None:
     assert "device code expired" in result.stderr
 
 
+@pytest.mark.parametrize("json_flag", [[], ["--json"]])
+def test_login_failure_before_the_user_code_prints_no_cross(monkeypatch, json_flag) -> None:
+    """No "Waiting for authorization ..." line was printed, so there is nothing for " ✗" to end."""
+    from fabricgate.sdk.api import SDKError
+
+    def _fake_login(**_kwargs):
+        raise SDKError("connection refused")
+
+    monkeypatch.setattr("fabricgate.cli.commands.login.sdk_api.login", _fake_login)
+    result = CliRunner().invoke(main, [*json_flag, "login"])
+    assert result.exit_code == 1
+    assert "✗" not in result.stdout
+    assert "✗" not in result.stderr
+    assert "connection refused" in result.stderr
+
+
+def test_login_failure_after_the_user_code_ends_the_waiting_line(monkeypatch) -> None:
+    from fabricgate.sdk.api import SDKError
+
+    def _fake_login(registry: str, on_user_code, **_kwargs):
+        on_user_code("https://login.example.com/activate", "ABCD-1234")
+        raise SDKError("device code expired")
+
+    monkeypatch.setattr("fabricgate.cli.commands.login.sdk_api.login", _fake_login)
+    result = CliRunner().invoke(main, ["login"])
+    assert result.exit_code == 1
+    assert "Waiting for authorization ... ✗\n" in result.stdout
+    assert "device code expired" in result.stderr
+
+
 # ---------------------------------------------------------------------------
 # pull (additional paths) — lines 66-67 (json output)
 # ---------------------------------------------------------------------------

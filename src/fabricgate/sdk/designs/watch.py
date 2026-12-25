@@ -6,6 +6,7 @@ from fabricgate.client.registry_client import RegistryClient
 from fabricgate.client.resolver import family_fallback_platform
 from fabricgate.models.cli import WatchResult
 from fabricgate.sdk._helpers import (
+    _REF_WITHOUT_VERSION,
     ExitKind,
     SDKError,
     _parse_design_ref_optional_version,
@@ -46,7 +47,7 @@ def watch(
         raise SDKError("<design-ref> and --shell are mutually exclusive.", code=ExitKind.INVALID)
 
     ref = (shell or design_ref) or ""
-    namespace, design, version = _parse_design_ref_optional_version(ref)
+    namespace, design, version = _parse_design_ref_optional_version(ref, expected=_REF_WITHOUT_VERSION)
     if version is not None:
         # spec §3.8b: the ref is namespace/design; a version in it used to be dropped without a word.
         raise SDKError(
