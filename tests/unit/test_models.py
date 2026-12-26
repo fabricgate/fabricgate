@@ -3568,6 +3568,7 @@ class TestMemberModels:
             MemberRole,
             NamespaceMemberResponse,
             NamespaceMembersListResponse,
+            NamespaceMyRoleResponse,
             UpdateMemberRoleRequest,
         )
 
@@ -3576,6 +3577,7 @@ class TestMemberModels:
         assert models.UpdateMemberRoleRequest is UpdateMemberRoleRequest
         assert models.NamespaceMemberResponse is NamespaceMemberResponse
         assert models.NamespaceMembersListResponse is NamespaceMembersListResponse
+        assert models.NamespaceMyRoleResponse is NamespaceMyRoleResponse
 
     def test_request_models_forbid_extra_and_enforce_strict(self) -> None:
         from fabricgate.models import AddMemberRequest, MemberRole, UpdateMemberRoleRequest
@@ -3670,3 +3672,26 @@ class TestMemberModels:
             )
         with pytest.raises(ValidationError):
             NamespaceMembersListResponse.model_validate({"members": [], "total": "0"})
+
+    def test_my_role_response_accepts_roles_null_and_ignores_extra(self) -> None:
+        from fabricgate.models import MemberRole, NamespaceMyRoleResponse
+
+        assert NamespaceMyRoleResponse().role is None
+        assert NamespaceMyRoleResponse(role=None).role is None
+        assert NamespaceMyRoleResponse.model_validate({"role": None}).role is None
+
+        for role in MemberRole:
+            assert NamespaceMyRoleResponse(role=role).role is role
+            assert NamespaceMyRoleResponse.model_validate({"role": role.value}).role is role
+
+        from_json = NamespaceMyRoleResponse.model_validate_json('{"role": "write", "x_future": true}')
+        assert from_json.role is MemberRole.WRITE
+        assert not hasattr(from_json, "x_future")
+
+        from_null_json = NamespaceMyRoleResponse.model_validate_json('{"role": null}')
+        assert from_null_json.role is None
+
+        with pytest.raises(ValidationError):
+            NamespaceMyRoleResponse.model_validate({"role": "superadmin"})
+        with pytest.raises(ValidationError):
+            NamespaceMyRoleResponse.model_validate({"role": 123})

@@ -2147,6 +2147,61 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
+  /api/v1/namespaces/{namespace}/members/me:
+    get:
+      summary: Get My Namespace Role
+      description: 'Get the authenticated user''s role in a namespace.
+
+
+        **Auth**: Required (interactive OAuth Bearer token or web session cookie;
+        API keys are not allowed).
+
+
+        Returns `{"role": null}` when the caller is not a member of the namespace.
+
+
+        **Errors**:
+
+        - 401: Missing or invalid authentication
+
+        - 403: Namespace is suspended, user is suspended, or an API key was used
+
+        - 404: Namespace not found'
+      operationId: get_my_namespace_role_api_v1_namespaces__namespace__members_me_get
+      parameters:
+      - name: namespace
+        in: path
+        required: true
+        schema:
+          type: string
+          title: Namespace
+      - name: authorization
+        in: header
+        required: false
+        schema:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Authorization
+      responses:
+        '200':
+          description: Successful Response
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NamespaceMyRoleResponse'
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+          description: Not Found
+        '422':
+          description: Validation Error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
   /api/v1/namespaces/{namespace}/members/{user_id}:
     patch:
       summary: Update Namespace Member Role
@@ -4416,6 +4471,15 @@ components:
       - total
       title: NamespaceMembersListResponse
       description: Response model for namespace members list.
+    NamespaceMyRoleResponse:
+      properties:
+        role:
+          anyOf:
+          - $ref: '#/components/schemas/MemberRole'
+          - type: 'null'
+      type: object
+      title: NamespaceMyRoleResponse
+      description: Response model for the authenticated caller's role in a namespace.
     NamespacePeriodDownloads:
       properties:
         last_7d:

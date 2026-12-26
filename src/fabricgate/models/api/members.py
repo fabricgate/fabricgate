@@ -42,6 +42,12 @@ class NamespaceMembersListResponse(ApiResponseModel):
     total: int
 
 
+class NamespaceMyRoleResponse(ApiResponseModel):
+    """Response model for the authenticated caller's role in a namespace."""
+
+    role: MemberRole | None = Field(default=None, strict=False)  # JSON sends a string or null
+
+
 class AddMemberRequest(FabricGateModel):
     """Request model to add a new member to a namespace."""
 
