@@ -27,6 +27,7 @@ That tag is the version of these contracts. The OpenAPI documents keep
   - URLs, which refuse U+200C and U+200D too: Design Index `repository` and `docs`, Platform Manifest `attestation.transparency_log_url`.
   - `fabricgate push` (`fabricgate.push()` in the SDK) checks the characters of `README.md` by the same rule as `DesignReadmeUpdateRequest.readme` before it sends anything, as it already does the size and the UTF-8 encoding. A README with U+200B, U+202E or a U+FEFF past the single leading BOM, for example, is refused (exit 3) with the code point in the message, instead of by the registry after the artifacts were uploaded.
   - `fabricgate push` exits 3 on such an index or manifest before it sends anything, and a registry that validates with these models answers `422`. The CLI and SDK send the other requests without these models, so there the registry refuses the text. The JSON Schemas do not change, so a schema validator still accepts these values. Versions published earlier still pull and verify: a manifest read with `parse_platform_manifest(..., published=True)` is not checked, and neither are response models.
+- `fabricgate push --add-platform` (`fabricgate.push(add_platforms=[...])`) no longer reads or validates `README.md` (#349). Because Add Platform does not send a README, a local `README.md` that would fail size, UTF-8, or control/bidi validation no longer blocks adding platforms to an already published version. Full `fabricgate push` still validates `README.md` before uploading any artifacts.
 
 ## [0.14.0] - 2026-12-11
 

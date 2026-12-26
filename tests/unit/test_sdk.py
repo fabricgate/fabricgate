@@ -8179,6 +8179,36 @@ def test_push_add_platforms_ignores_unselected_platform_dirs(monkeypatch: pytest
     assert len(client.added) == 1
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param("\ufeff\ufeff# Blink\n".encode(), id="double-bom"),
+        pytest.param("# Blink\n\nsafe\u202eexe\n".encode(), id="bidi-override"),
+        pytest.param(b"\xff\xfe# Blink\n", id="invalid-utf8"),
+        pytest.param(b"a" * (1024 * 1024 + 1), id="too-large"),
+    ],
+)
+def test_push_add_platforms_ignores_invalid_readme_while_full_push_refuses_it(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, content: bytes
+) -> None:
+    _write_two_platform_project(tmp_path)
+    (tmp_path / "README.md").write_bytes(content)
+
+    # Full push still refuses the bad README before contacting the registry.
+    _no_registry(monkeypatch)
+    with pytest.raises(sdk_api.SDKError, match=r"README\.md") as exc_info:
+        sdk_api.push(tmp_path, token="tok")
+    assert exc_info.value.code == ExitKind.INVALID
+
+    # Adding a platform skips reading and validating README.md.
+    client = _FakePushRegistryClient()
+    _patch_all_rc(monkeypatch, lambda *_a, **_kw: client)
+    result = sdk_api.push(tmp_path, token="tok", add_platforms=["xc7z020/linux-fpgamgr"])
+    assert result.platforms == ["xc7z020/linux-fpgamgr"]
+    assert len(client.added) == 1
+    assert "readme" not in client.added[0][2]
+
+
 def test_push_add_platforms_strips_the_prefix_from_url_and_attestation_parts(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
