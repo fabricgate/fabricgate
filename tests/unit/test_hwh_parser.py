@@ -1323,6 +1323,20 @@ class TestBuildNpq:
         assert result.exit_code == 3, result.output
         assert not (tmp_path / "base").exists()
 
+    def test_ui_rejects_control_and_bidi_characters(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+        npq = _write_npq(tmp_path / "gowin")
+        ui = tmp_path / "gowin" / "spoof.fgui.json"
+        ui.write_text(
+            '{"format":"fabricgate-ui/v1","title":"Blink\\u202edemo","panels":[{"id":"p","title":"P",'
+            '"widgets":[{"id":"w","type":"toggle","label":"Run","target":"ip.ctrl"}]}]}',
+            encoding="utf-8",
+        )
+        result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--ui", str(ui))
+        assert result.exit_code == 3, result.output
+        assert "U+202E" in result.output
+        assert "\u202e" not in result.output
+        assert not (tmp_path / "base").exists()
+
     def test_ui_rejects_oversized_file(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         npq = _write_npq(tmp_path / "gowin")
         ui = tmp_path / "gowin" / "big.fgui.json"

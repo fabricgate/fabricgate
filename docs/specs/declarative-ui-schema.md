@@ -26,6 +26,12 @@ unique select values, `scale != 0` as a finite number) are marked *(validator)* 
   (fail-soft).
 - Every string (`title`, `label`, `description`, `unit`, option labels) is plain text. A renderer MUST NOT
   interpret it as HTML or Markdown.
+- Free-text fields (`title`, `label`, `description`, `unit`, option labels) must not contain control characters
+  (Unicode `Cc`), invisible or bidirectional format characters (`Cf`, except U+200C and U+200D), lone surrogates
+  (`Cs`), U+2028 or U+2029 *(validator)*. `description` (document, panel and widget) accepts line feeds and tabs
+  (not carriage returns); `title`, `label`, `unit` and option labels are single-line and refuse line feeds and tabs
+  too. Documents already in the registry are not checked for these characters
+  (`parse_declarative_ui_bytes(..., published=True)`), so they stay readable.
 
 ## 2. File
 
