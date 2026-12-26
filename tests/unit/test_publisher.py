@@ -252,3 +252,78 @@ def test_promote_platforms_rejects_oversized_rewritten_manifest(project: Path) -
     files = collect_artifacts(project, index)
     with pytest.raises(PublishError, match=str(MAX_YAML_PART_BYTES)):
         promote_platforms(files, {"custom-a/pynq": "generic-very-long-device-family/pynq"})
+
+
+def test_rejects_multibyte_utf8_manifest_and_post_placeholder_fill_growth(project: Path) -> None:
+    manifest_path = project / "xc7z020" / "pynq" / "manifest.yaml"
+    data = yaml.safe_load(manifest_path.read_text(encoding="utf-8"))
+    # Japanese characters are 3 UTF-8 bytes each, so < 16384 chars still exceeds 16384 UTF-8 bytes.
+    data["padding"] = ["あ" * 20] * 265
+    rendered = yaml.safe_dump(data, sort_keys=False, allow_unicode=True)
+    assert len(rendered) < MAX_YAML_PART_BYTES
+    assert len(rendered.encode("utf-8")) > MAX_YAML_PART_BYTES
+    manifest_path.write_text(rendered, encoding="utf-8")
+
+    index, _ = load_design_index(project)
+    with pytest.raises(PublishError, match=f"manifest\\.yaml.*{MAX_YAML_PART_BYTES}"):
+        collect_artifacts(project, index)
+
+    # A manifest that starts below 16 KiB with a short placeholder sha256 (`"0" * 64` or `"pending"`)
+    # must also be checked AFTER placeholder replacement expands/rewrites it.
+    data = yaml.safe_load(
+        yaml.safe_dump(
+            {
+                "schema": "fabricgate-platform/v1",
+                "runtime": "pynq",
+                "board": "xc7z020",
+                "design_ref": "ns/blink:1.0.0",
+                "artifacts": {
+                    "bitstream": {"file": "design.bit", "sha256": "0" * 64},
+                    "hwh": {"file": "design.hwh", "sha256": "0" * 64},
+                },
+            },
+            sort_keys=False,
+        )
+    )
+    manifest_path.write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
+    # Pad to exact 16 KiB with compact single-quoted placeholder that yaml.safe_dump rewrites as 64-hex + longer line
+    # or with compact inline mapping (`{file: design.bit, sha256: ...}`) that expands across lines on safe_dump.
+    compact_text = (
+        "schema: fabricgate-platform/v1\n"
+        "runtime: pynq\n"
+        "board: xc7z020\n"
+        "design_ref: ns/blink:1.0.0\n"
+        "artifacts: {bitstream: {file: design.bit, sha256: '" + "0" * 64 + "'}, "
+        "hwh: {file: design.hwh, sha256: '" + "0" * 64 + "'}}\n"
+        "padding:\n"
+    )
+    # Build raw file <= 16 KiB whose expanded safe_dump output after placeholder fill exceeds 16 KiB.
+    line = "- " + "a" * 60 + "\n"
+    count = (MAX_YAML_PART_BYTES - len(compact_text.encode("utf-8"))) // len(line)
+    raw = (compact_text + line * count).encode("utf-8")
+    assert len(raw) <= MAX_YAML_PART_BYTES
+    manifest_path.write_bytes(raw)
+    with pytest.raises(PublishError, match=f"manifest\\.yaml.*{MAX_YAML_PART_BYTES}"):
+        collect_artifacts(project, index)
+
+
+def test_promote_platforms_rejects_oversized_rewritten_design_index(project: Path) -> None:
+    custom_dir = project / "custom-a" / "pynq"
+    custom_dir.mkdir(parents=True)
+    for name in ("design.bit", "design.hwh"):
+        (custom_dir / name).write_bytes((project / "xc7z020" / "pynq" / name).read_bytes())
+    manifest = yaml.safe_load((project / "xc7z020" / "pynq" / "manifest.yaml").read_text(encoding="utf-8"))
+    manifest["board"] = "custom-a"
+    (custom_dir / "manifest.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+
+    index_path = project / "fabricgate-index.yaml"
+    index_data = yaml.safe_load(index_path.read_text(encoding="utf-8"))
+    index_data["platforms"] = [{"platform": "custom-a/pynq", "digest": "sha256:" + "a" * 64}]
+    index_path.write_text(yaml.safe_dump(index_data, sort_keys=False), encoding="utf-8")
+    _pad_yaml_to_exact_bytes(index_path, MAX_YAML_PART_BYTES)
+
+    index, _ = load_design_index(project)
+    files = collect_artifacts(project, index)
+    assert len(files["index"]) == MAX_YAML_PART_BYTES
+    with pytest.raises(PublishError, match=f"Design Index.*{MAX_YAML_PART_BYTES}"):
+        promote_platforms(files, {"custom-a/pynq": "generic-very-long-device-family/pynq"})
