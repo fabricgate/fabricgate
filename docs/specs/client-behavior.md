@@ -112,6 +112,8 @@ URL 指定分は `/uploads` の ticket も要求しない。1 つの manifest �
 | リクエスト総量 | 512 MB |
 | パート数 | 64 |
 
+`fabricgate push`（および SDK の `push()`）はアーティファクトをオブジェクトストレージへアップロードする前に、送信する README（1 MB）、Design Index（`index`、16 KiB。`--add-platform` では `index` を送らないため対象外）、および各 Platform Manifest（`manifest`、16 KiB）のバイト長をローカルで検査し、上限を超える場合は何も送信せずエラー（exit 3）にする（`client/publisher.py` の `collect_artifacts` / `promote_platforms`）。
+
 ### 3.4 サーバ側検証
 
 サーバは各アーティファクトの本体 bytes の SHA-256（hex）を計算し、対応する manifest の `sha256` フィールドと照合する。不一致はアップロードを拒否する（`registry/routers/designs/versions.py`）。`artifact-url` 指定分は publish 時に URL を 1 回取得して同様に照合し（不一致は `400 DIGEST_MISMATCH`）、以後 download endpoint はその URL へ `307` を返す。version / design detail の `artifacts[].source` は `"registry"` | `"external"` で保管元を示す。サーバは `form.multi_items()` を走査し、各パートを分類して処理する（最初の一致を採用）。

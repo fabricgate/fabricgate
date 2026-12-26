@@ -259,6 +259,7 @@ def push(
             sha_warnings=sha_warnings,
             skip_sha_check=skip_sha_check,
             artifact_urls=artifact_urls,
+            include_index=add_platforms is None,
         )
         # Board promotion: files are collected from the custom-* directories on
         # disk, then the parts are renamed to the generic-* platform.

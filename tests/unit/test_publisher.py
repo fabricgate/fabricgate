@@ -1,4 +1,4 @@
-"""The characters of ``README.md`` are checked before push sends anything."""
+"""Pre-flight checks in ``publisher.py`` before push sends anything."""
 
 from __future__ import annotations
 
@@ -12,7 +12,13 @@ from click.testing import CliRunner
 from pydantic import ValidationError
 
 from fabricgate.cli.main import main
-from fabricgate.client.publisher import PublishError, collect_artifacts, load_design_index
+from fabricgate.client.publisher import (
+    MAX_YAML_PART_BYTES,
+    PublishError,
+    collect_artifacts,
+    load_design_index,
+    promote_platforms,
+)
 from fabricgate.models.api.requests import DesignReadmeUpdateRequest
 
 _REFUSED = {
@@ -116,3 +122,133 @@ def test_push_sends_nothing(project: Path, monkeypatch: pytest.MonkeyPatch, name
     (project / "README.md").unlink()
     CliRunner().invoke(main, ["push", str(project)])
     assert sent
+
+
+def _pad_yaml_to_exact_bytes(path: Path, target_bytes: int) -> bytes:
+    """Pad a YAML mapping with top-level extra items so ``yaml.safe_dump(..., sort_keys=False)`` hits *target_bytes*."""
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    # Top-level unknown keys are ignored by DesignIndex / PlatformManifest models while kept by load_yaml / safe_dump.
+    data["padding"] = []
+    header_len = len(yaml.safe_dump({**data, "padding": ["a"]}, sort_keys=False).encode("utf-8")) - len(b"- a\n")
+    remaining = target_bytes - header_len
+    assert remaining >= 64, f"target_bytes={target_bytes} too small for {path}"
+    # Each `- <60 chars>\n` item is 63 bytes and never line-wraps under PyYAML's 80-char width.
+    full, rem = divmod(remaining, 63)
+    items = ["a" * 60] * full
+    if rem == 0:
+        pass
+    elif rem >= 4:
+        items.append("a" * (rem - 3))
+    else:
+        # Split the last 63-byte item + remainder into two safe short items so each has at least 1 char.
+        items.pop()
+        total = 63 + rem
+        first = total // 2
+        second = total - first
+        items.extend(["a" * (first - 3), "a" * (second - 3)])
+    data["padding"] = items
+    rendered = yaml.safe_dump(data, sort_keys=False).encode("utf-8")
+    assert len(rendered) == target_bytes
+    path.write_bytes(rendered)
+    return rendered
+
+
+def _block_http(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
+    sent: list[httpx2.Request] = []
+
+    def _record(_client: httpx2.Client, request: httpx2.Request, **_kwargs: object) -> httpx2.Response:
+        sent.append(request)
+        raise httpx2.ConnectError("no network in this test", request=request)
+
+    monkeypatch.setattr(httpx2.Client, "send", _record)
+    monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_not_a_real_key")
+    return sent
+
+
+def test_accepts_index_and_manifest_at_exact_16_kib_limit(project: Path) -> None:
+    _pad_yaml_to_exact_bytes(project / "fabricgate-index.yaml", MAX_YAML_PART_BYTES)
+    _pad_yaml_to_exact_bytes(project / "xc7z020" / "pynq" / "manifest.yaml", MAX_YAML_PART_BYTES)
+    index, _ = load_design_index(project)
+    files = collect_artifacts(project, index)
+    assert len(files["index"]) == MAX_YAML_PART_BYTES
+    assert len(files["platform:xc7z020/pynq:manifest"]) == MAX_YAML_PART_BYTES
+
+
+def test_rejects_oversized_design_index_before_any_http_request(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    index_path = project / "fabricgate-index.yaml"
+    _pad_yaml_to_exact_bytes(index_path, MAX_YAML_PART_BYTES + 1)
+    index, _ = load_design_index(project)
+    with pytest.raises(PublishError, match=f"fabricgate-index\\.yaml.*{MAX_YAML_PART_BYTES}"):
+        collect_artifacts(project, index)
+
+    sent = _block_http(monkeypatch)
+    result = CliRunner().invoke(main, ["push", str(project)])
+    assert result.exit_code == 3, result.output
+    assert sent == []
+    assert str(MAX_YAML_PART_BYTES) in result.output
+
+    # Shrinking to the exact 16 KiB limit lets push proceed to the first HTTP request.
+    _pad_yaml_to_exact_bytes(index_path, MAX_YAML_PART_BYTES)
+    CliRunner().invoke(main, ["push", str(project)])
+    assert sent
+
+
+def test_rejects_oversized_platform_manifest_before_any_http_request(
+    project: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    manifest_path = project / "xc7z020" / "pynq" / "manifest.yaml"
+    _pad_yaml_to_exact_bytes(manifest_path, MAX_YAML_PART_BYTES + 1)
+    index, _ = load_design_index(project)
+    with pytest.raises(PublishError, match=f"manifest\\.yaml.*{MAX_YAML_PART_BYTES}"):
+        collect_artifacts(project, index)
+
+    sent = _block_http(monkeypatch)
+    result = CliRunner().invoke(main, ["push", str(project)])
+    assert result.exit_code == 3, result.output
+    assert sent == []
+    assert str(MAX_YAML_PART_BYTES) in result.output
+
+    # Shrinking to the exact 16 KiB limit lets push proceed to the first HTTP request.
+    _pad_yaml_to_exact_bytes(manifest_path, MAX_YAML_PART_BYTES)
+    CliRunner().invoke(main, ["push", str(project)])
+    assert sent
+
+
+def test_add_platform_checks_manifest_size_but_skips_index_size(project: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sent = _block_http(monkeypatch)
+    manifest_path = project / "xc7z020" / "pynq" / "manifest.yaml"
+    index_path = project / "fabricgate-index.yaml"
+
+    # Oversized manifest is refused before any HTTP request even with --add-platform.
+    _pad_yaml_to_exact_bytes(manifest_path, MAX_YAML_PART_BYTES + 1)
+    result = CliRunner().invoke(main, ["push", str(project), "--add-platform", "xc7z020/pynq"])
+    assert result.exit_code == 3, result.output
+    assert sent == []
+    assert str(MAX_YAML_PART_BYTES) in result.output
+
+    # Once the manifest fits, an oversized index does not block --add-platform because index is not sent.
+    _pad_yaml_to_exact_bytes(manifest_path, MAX_YAML_PART_BYTES)
+    _pad_yaml_to_exact_bytes(index_path, MAX_YAML_PART_BYTES + 1)
+    CliRunner().invoke(main, ["push", str(project), "--add-platform", "xc7z020/pynq"])
+    assert sent
+
+
+def test_promote_platforms_rejects_oversized_rewritten_manifest(project: Path) -> None:
+    # Start with a custom-* platform whose manifest is right at 16 KiB; promoting to a longer board_id pushes it over.
+    custom_dir = project / "custom-a" / "pynq"
+    custom_dir.mkdir(parents=True)
+    for name in ("design.bit", "design.hwh"):
+        (custom_dir / name).write_bytes((project / "xc7z020" / "pynq" / name).read_bytes())
+    manifest = yaml.safe_load((project / "xc7z020" / "pynq" / "manifest.yaml").read_text(encoding="utf-8"))
+    manifest["board"] = "custom-a"
+    (custom_dir / "manifest.yaml").write_text(yaml.safe_dump(manifest, sort_keys=False), encoding="utf-8")
+    _pad_yaml_to_exact_bytes(custom_dir / "manifest.yaml", MAX_YAML_PART_BYTES)
+
+    index_data = yaml.safe_load((project / "fabricgate-index.yaml").read_text(encoding="utf-8"))
+    index_data["platforms"] = [{"platform": "custom-a/pynq", "digest": "sha256:" + "a" * 64}]
+    (project / "fabricgate-index.yaml").write_text(yaml.safe_dump(index_data, sort_keys=False), encoding="utf-8")
+
+    index, _ = load_design_index(project)
+    files = collect_artifacts(project, index)
+    with pytest.raises(PublishError, match=str(MAX_YAML_PART_BYTES)):
+        promote_platforms(files, {"custom-a/pynq": "generic-very-long-device-family/pynq"})
