@@ -9,6 +9,11 @@ That tag is the version of these contracts. The OpenAPI documents keep
 
 ## [Unreleased]
 
+### Added
+
+- `openapi.yaml` / `openapi.json`: added `GET /api/v1/namespaces/{namespace}/members/me` (`NamespaceMyRoleResponse`), which returns the authenticated caller's role in the namespace (`{"role": "owner" | "admin" | "write" | "read"}`) or `{"role": null}` when the caller is not a member. Requires interactive authentication (OAuth Bearer token or web session cookie; API keys are rejected with `403 API_KEY_NOT_ALLOWED`). Returns `404` when the namespace does not exist and `403 NAMESPACE_SUSPENDED` when the namespace is suspended. Additive only: existing endpoints and schemas are unchanged.
+- `fabricgate.models.api.members` (and re-exported from `fabricgate.models`): added `NamespaceMyRoleResponse(ApiResponseModel)` with `role: MemberRole | None = None`.
+
 ## [0.15.0] - 2026-12-26
 
 ### Added
