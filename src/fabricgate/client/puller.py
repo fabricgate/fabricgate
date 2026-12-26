@@ -25,6 +25,7 @@ from typing import Any
 from pydantic import TypeAdapter, ValidationError
 
 from fabricgate.client import cache
+from fabricgate.client._files import temp_path
 from fabricgate.client.registry_client import RegistryClientProtocol, RegistryError
 from fabricgate.client.resolver import resolve_platform_detailed, satisfies
 from fabricgate.client.validator import artifact_refs, is_single_filename, manifest_filename_problem
@@ -207,6 +208,8 @@ class _FetchedManifest:
     kind: str
     digest: str
     """``sha256:<hex>`` of the manifest bytes as received."""
+    fetch_to_file: Callable[..., tuple[int, str]] | None = None
+    """``RegistryClient.download_artifact_to_file`` for this platform; None for a client that has only *fetch*."""
 
 
 def _fetch_manifest(
@@ -259,7 +262,46 @@ def _fetch_manifest(
             expected_ref=ref,
             expected_runtime=runtime,
         )
-    return _FetchedManifest(ref, dest, manifest, fetch, kind, digest)
+    # Not in RegistryClientProtocol: a client written before it only has download_artifact.
+    to_file = getattr(client, "download_artifact_to_file", None)
+    fetch_to_file = partial(to_file, namespace, design, version, board, runtime) if to_file is not None else None
+    return _FetchedManifest(ref, dest, manifest, fetch, kind, digest, fetch_to_file)
+
+
+def _download_artifact(
+    fetched: _FetchedManifest,
+    name: str,
+    dest: Path,
+    expected_sha256: str,
+    *,
+    verify: bool,
+    label: str,
+    cache_dir: Path | None,
+    on_progress: Callable[[int, int | None], None] | None,
+) -> None:
+    """Download artifact *name* to *dest*, checking its digest first when *verify* is set, and add it to the cache.
+
+    It is streamed to disk if the client can do that, else held in memory.
+    """
+    # on_progress is only passed when set, so clients written before it keep working.
+    kwargs = {} if on_progress is None else {"on_progress": on_progress}
+    if fetched.fetch_to_file is None:
+        data = fetched.fetch(name, **kwargs)
+        _write_verified(dest, data, expected_sha256, verify=verify, label=label)
+        if cache_dir is not None:
+            cache.put_blob(cache_dir, data)
+        return
+    # Under a temporary name until its digest is checked, for the same reason as in _write_verified.
+    part = temp_path(dest.parent)
+    try:
+        _, sha256 = fetched.fetch_to_file(name, part, **kwargs)
+        if verify and sha256 != expected_sha256:
+            raise IntegrityError(f"Digest mismatch for {label}")
+        os.replace(part, dest)
+    finally:
+        part.unlink(missing_ok=True)
+    if cache_dir is not None:
+        cache.put_blob_from_file(cache_dir, dest, sha256)
 
 
 def _download_artifacts(
@@ -283,28 +325,23 @@ def _download_artifacts(
     for artifact in artifact_refs(fetched.manifest):
         name = str(artifact.file)
         path = _validate_artifact_filename(name, context=f"{prefix}manifest")
-        data = cache.get_blob(cache_dir, artifact.sha256) if cache_dir is not None else None
-        downloaded = data is None
-        label = f"{fetched.ref} {name}"
-        if data is None:
+        dest = fetched.dest / path
+        report = partial(on_progress, f"{fetched.ref} {name}") if on_progress is not None else None
+        cached_size = cache.copy_blob_to(cache_dir, artifact.sha256, dest) if cache_dir is not None else None
+        if cached_size is None:
             all_cached = False
-            # on_progress is only passed when set, so clients written before it keep working.
-            data = (
-                fetched.fetch(name)
-                if on_progress is None
-                else fetched.fetch(name, on_progress=partial(on_progress, label))
+            _download_artifact(
+                fetched,
+                name,
+                dest,
+                artifact.sha256,
+                verify=verify_digests,
+                label=f"{prefix}artifact {name}" if kind else name,
+                cache_dir=cache_dir,
+                on_progress=report,
             )
-        elif on_progress is not None:
-            on_progress(label, len(data), len(data))
-        _write_verified(
-            fetched.dest / path,
-            data,
-            artifact.sha256,
-            verify=verify_digests,
-            label=f"{prefix}artifact {name}" if kind else name,
-        )
-        if downloaded and cache_dir is not None:
-            cache.put_blob(cache_dir, data)
+        elif report is not None:
+            report(cached_size, cached_size)
         names.append(name)
     return names, bool(names) and all_cached
 

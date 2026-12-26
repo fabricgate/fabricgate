@@ -65,6 +65,17 @@ def test_release_ci_gate_grants_ci_permissions():
     assert set(caller_perms) == set(called_perms), "release.yaml should not grant unused permissions to ci.yaml"
 
 
+def test_github_release_waits_for_the_smoke_install_of_the_built_version():
+    jobs = _release_workflow()["jobs"]
+    assert set(jobs["release"]["needs"]) == {"publish", "smoke-pypi"}
+    assert set(jobs["smoke-pypi"]["needs"]) == {"build", "publish"}
+    assert jobs["smoke-pypi"]["env"]["VERSION"] == "${{ needs.build.outputs.version }}"
+    steps = jobs["build"]["steps"]
+    names = [step.get("name") for step in steps]
+    # The version is read after the dry-run step rewrites it.
+    assert names.index("Use a unique dev version for TestPyPI dry-runs") < names.index("Export the version being built")
+
+
 def test_no_registry_code_in_public_repo():
     assert not (_REPO_ROOT / "src" / "fabricgate" / "registry").exists()
 

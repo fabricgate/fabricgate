@@ -101,4 +101,5 @@ source = ["src/fabricgate"]
 omit = ["*/__pycache__/*"]
 
 [tool.coverage.report]
+fail_under = 95
 exclude_lines = ["pragma: no cover", "if TYPE_CHECKING:", "if __name__ == .__main__."]

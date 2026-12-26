@@ -3,12 +3,15 @@
 from __future__ import annotations
 
 import contextlib
+import gzip
+import hashlib
 import json
 import logging
 import time
 import traceback
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any, TypeVar
 
 import httpx2
@@ -2293,6 +2296,165 @@ def test_download_at_the_limit_is_accepted(monkeypatch: pytest.MonkeyPatch) -> N
     monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 4)
     client = _make_client(httpx2.MockTransport(lambda r: httpx2.Response(200, content=iter([b"12", b"34"]), request=r)))
     assert _download(client) == b"1234"
+
+
+# ---- download_artifact_to_file: the same checks, without holding the artifact in memory ----
+
+
+def _download_to(client: RegistryClient, dest: Path, **kwargs: Any) -> tuple[int, str]:
+    return client.download_artifact_to_file("ns", "d", "1.0.0", "xc7z020", "pynq", "a.bit", dest, **kwargs)
+
+
+def _answering(**kwargs: Any):
+    """A handler that redirects from the registry to storage, which answers with *kwargs*."""
+
+    def _handler(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "registry.test":
+            return httpx2.Response(307, headers={"Location": f"https://storage.test/obj{_SIGNED}"}, request=request)
+        return httpx2.Response(request=request, **kwargs)
+
+    return _handler
+
+
+def test_download_to_file_returns_the_size_and_digest_of_the_decoded_bytes(tmp_path: Path) -> None:
+    raw = bytes(range(256)) * 40
+    wire = gzip.compress(raw)
+    headers = {"Content-Length": str(len(wire)), "Content-Encoding": "gzip"}
+    dest = tmp_path / "a.bit"
+    dest.write_bytes(b"old")
+    in_memory: list[tuple[int, int | None]] = []
+    to_file: list[tuple[int, int | None]] = []
+
+    def _client() -> RegistryClient:
+        return _https_client(_answering(status_code=200, content=iter([wire[:-8], wire[-8:]]), headers=headers))
+
+    assert _download_to(_client(), dest, on_progress=lambda *a: to_file.append(a)) == (
+        len(raw),
+        hashlib.sha256(raw).hexdigest(),
+    )
+    assert dest.read_bytes() == raw
+    assert list(tmp_path.iterdir()) == [dest]
+    _client().download_artifact(
+        "ns", "d", "1.0.0", "xc7z020", "pynq", "a.bit", on_progress=lambda *a: in_memory.append(a)
+    )
+    assert to_file == in_memory
+    assert to_file[0] == (0, len(wire)) and to_file[-1] == (len(wire), len(wire))
+
+
+def test_download_to_file_writes_each_chunk_before_it_reads_the_next(tmp_path: Path) -> None:
+    """The point of the method: the body is on disk as it arrives, not collected first."""
+    on_disk: list[int] = []
+    chunk = b"x" * (1024 * 1024)
+
+    def _body():
+        for _ in range(4):
+            on_disk.append(sum(p.stat().st_size for p in tmp_path.iterdir()))
+            yield chunk
+
+    _download_to(_https_client(_answering(status_code=200, content=_body())), tmp_path / "a.bit")
+    assert on_disk == [0, len(chunk), 2 * len(chunk), 3 * len(chunk)]
+
+
+def _cut_off():
+    yield b"12"
+    raise httpx2.ReadError("connection reset")
+
+
+@pytest.mark.parametrize(
+    ("answer", "error", "message"),
+    [
+        ({"status_code": 200, "content": b"12345"}, "ResponseTooLargeError", "larger than"),
+        ({"status_code": 200, "content": lambda: iter([b"123", b"45"])}, "ResponseTooLargeError", "larger than"),
+        ({"status_code": 200, "content": _cut_off}, "NetworkError", "connection reset"),
+        ({"status_code": 500, "content": b"x"}, "RegistryError", "HTTP_500"),
+        ({"status_code": 307, "headers": {"Location": "http://storage.test/obj"}}, "NetworkError", "plain http"),
+        ({"status_code": 307, "headers": {"Location": "https://storage.test/obj?SECRET"}}, "NetworkError", "redirect"),
+        ({"status_code": 302}, "NetworkError", "Unexpected redirect"),
+    ],
+    ids=["length", "decoded-size", "cut-off", "error", "downgrade", "endless-redirects", "no-location"],
+)
+def test_download_to_file_failure_keeps_dest_and_leaves_no_temporary_file(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, answer: dict[str, Any], error: str, message: str
+) -> None:
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 4)
+    if callable(answer.get("content")):
+        answer = {**answer, "content": answer["content"]()}
+    dest = tmp_path / "a.bit"
+    dest.write_bytes(b"old")
+
+    with pytest.raises(RegistryError, match=message) as exc_info:
+        _download_to(_https_client(_answering(**answer)), dest)
+
+    assert type(exc_info.value).__name__ == error
+    assert "SECRET" not in str(exc_info.value)
+    assert dest.read_bytes() == b"old"
+    assert list(tmp_path.iterdir()) == [dest]
+
+
+def test_download_to_file_refuses_a_content_length_over_the_limit_before_reading(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from fabricgate.client import registry_client
+
+    monkeypatch.setattr(registry_client, "MAX_DOWNLOAD_BYTES", 4)
+    read: list[int] = []
+
+    def _body():
+        read.append(1)
+        yield b"12345"
+
+    client = _https_client(_answering(status_code=200, content=_body(), headers={"Content-Length": "5"}))
+    with pytest.raises(RegistryError, match="larger than"):
+        _download_to(client, tmp_path / "a.bit")
+    assert read == []
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_to_file_is_held_to_the_minimum_rate(clock: _Clock, tmp_path: Path) -> None:
+    client = _https_client(
+        _answering(
+            status_code=200, content=_slow(clock, [], 2.0, 64, b"x" * 1024), headers={"Content-Length": str(64 * 1024)}
+        )
+    )
+    with pytest.raises(NetworkError, match="longer than 68 seconds"):
+        _download_to(client, tmp_path / "a.bit")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_to_file_keeps_the_signature_out_of_the_log(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    with caplog.at_level(logging.INFO):
+        _download_to(_https_client(_answering(status_code=200, content=b"bits")), tmp_path / "a.bit")
+    _assert_logged_without_signature(caplog, 'GET https://storage.test/obj "')
+
+
+def test_download_to_file_reports_a_file_system_error_as_it_is(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """A full disk is not a network error."""
+    from fabricgate.client import _files
+
+    def _fail(*_a: object) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(_files.os, "replace", _fail)
+    with pytest.raises(OSError, match="disk full"):
+        _download_to(_https_client(_answering(status_code=200, content=b"bits")), tmp_path / "a.bit")
+    assert list(tmp_path.iterdir()) == []
+
+
+def test_download_in_memory_holds_one_copy() -> None:
+    """Collecting chunks and joining them needs twice the artifact's size."""
+    import tracemalloc
+
+    size = 32 * 1024 * 1024
+    client = _https_client(_answering(status_code=200, content=(b"x" * 65536 for _ in range(size // 65536))))
+    tracemalloc.start()
+    try:
+        assert len(_download(client)) == size
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 1.5 * size
 
 
 def _upload_ticket(url: str):

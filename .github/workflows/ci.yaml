@@ -35,11 +35,18 @@ jobs:
       - run: uv run mypy src
 
   test:
-    name: Test
-    runs-on: ubuntu-latest
+    name: Test (${{ matrix.os }}, ${{ matrix.python-version }})
+    runs-on: ${{ matrix.os }}
     strategy:
+      fail-fast: false # a failure on one OS must not hide the results on the others
       matrix:
+        os: [ubuntu-latest]
         python-version: ["3.11", "3.12", "3.13"]
+        include:
+          - os: macos-latest
+            python-version: "3.12"
+          - os: windows-latest
+            python-version: "3.12"
     env:
       # Overrides .python-version so both uv sync and uv run use the matrix
       # interpreter; otherwise uv run re-creates the venv with 3.11 and drops
@@ -110,13 +117,30 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
       - run: uv build
       - name: Enforce publication boundary (no registry code in wheel/sdist)
+        # Capture listings before grepping, as release.yaml does: `grep -q` closes a pipe at the first match, and
+        # under pipefail the listing's SIGPIPE then hid that match.
         run: |
           set -euo pipefail
-          for whl in dist/*.whl; do
-            python3 -m zipfile --list "$whl" | grep -q "fabricgate/registry/" && { echo "::error::$whl contains fabricgate/registry/"; exit 1; }
+          shopt -s nullglob
+          wheels=(dist/*.whl)
+          sdists=(dist/*.tar.gz)
+          if [ "${#wheels[@]}" -eq 0 ] || [ "${#sdists[@]}" -eq 0 ]; then
+            echo "::error::expected at least one wheel and one sdist in dist/ (found ${#wheels[@]} wheel(s), ${#sdists[@]} sdist(s))"
+            exit 1
+          fi
+          for whl in "${wheels[@]}"; do
+            listing=$(python3 -m zipfile --list "$whl")
+            if grep -q "fabricgate/registry/" <<<"$listing"; then
+              echo "::error::$whl contains fabricgate/registry/"
+              exit 1
+            fi
           done
-          for sdist in dist/*.tar.gz; do
-            tar -tzf "$sdist" | grep -q "fabricgate/registry/" && { echo "::error::$sdist contains fabricgate/registry/"; exit 1; }
+          for sdist in "${sdists[@]}"; do
+            listing=$(tar -tzf "$sdist")
+            if grep -q "fabricgate/registry/" <<<"$listing"; then
+              echo "::error::$sdist contains fabricgate/registry/"
+              exit 1
+            fi
           done
           echo "boundary OK"
       - name: Smoke-install the wheel

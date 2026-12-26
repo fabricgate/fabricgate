@@ -7,6 +7,7 @@ import importlib
 import json
 import os
 import re
+import sys
 from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any, ClassVar
@@ -7034,12 +7035,134 @@ def _blob_dir_not_searchable(cache_dir: Path) -> None:
     (cache_dir / "blobs" / "sha256").chmod(0)
 
 
-@pytest.mark.parametrize("break_cache", [_blobs_is_a_file, _blob_dir_not_searchable])
+class _StreamingMixin:
+    """Adds RegistryClient's ``download_artifact_to_file`` to a fake client; *streamed* records its calls."""
+
+    streamed: ClassVar[list[str]] = []
+
+    def download_artifact_to_file(self, *args, on_progress=None) -> tuple[int, str]:
+        *ref, dest = args
+        data = super().download_artifact(*ref)  # type: ignore[misc]
+        self.streamed.append(f"{ref[1]}/{ref[-1]}")
+        if on_progress is not None:
+            on_progress(0, len(data))
+            on_progress(len(data), len(data))
+        dest.write_bytes(data)
+        return len(data), hashlib.sha256(data).hexdigest()
+
+    def download_artifact(self, *_args, **_kwargs) -> bytes:
+        raise AssertionError("an artifact was read into memory although the client can stream it")
+
+
+class _StreamingClient(_StreamingMixin, _FakeRegistryClientWithDeps):
+    pass
+
+
+@pytest.fixture()
+def streamed() -> list[str]:
+    _StreamingMixin.streamed.clear()
+    return _StreamingMixin.streamed
+
+
+def test_pull_streams_artifacts_to_disk_and_from_the_cache(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, streamed: list[str]
+) -> None:
+    """The same files, cache and progress as with a client that only has download_artifact."""
+
+    def _in_memory(*_a: object) -> None:
+        raise AssertionError("an artifact was held in memory")
+
+    _pull(_FakeRegistryClientWithDeps(), tmp_path / "legacy", cache_dir=tmp_path / "legacy-cache")
+    monkeypatch.setattr(_puller_mod.cache, "get_blob", _in_memory)
+    monkeypatch.setattr(_puller_mod.cache, "put_blob", _in_memory)
+    events: list[tuple[str, int, int | None]] = []
+    options: dict[str, Any] = {"cache_dir": tmp_path / "cache", "on_progress": lambda *a: events.append(a)}
+
+    first = _pull(_StreamingClient(), tmp_path / "a", **options)
+    assert first.cached is False
+    assert {name.split("/")[0] for name in streamed} == {"blink", "dep-design", "shell-design"}
+    assert _files(tmp_path / "a") == _files(tmp_path / "legacy")
+    assert _files(tmp_path / "cache" / "blobs") == _files(tmp_path / "legacy-cache" / "blobs")
+    labels = sorted({label for label, _, _ in events})
+    assert len(events) == 2 * len(labels)
+
+    streamed.clear()
+    events.clear()
+    second = _pull(_StreamingClient(), tmp_path / "b", **options)
+    assert second.cached is True
+    assert streamed == []
+    assert _files(tmp_path / "b") == _files(tmp_path / "a")
+    # Cache hits: each artifact is reported once, already complete.
+    assert sorted(label for label, _, _ in events) == labels
+    assert all(received == total for _, received, total in events)
+
+
+@pytest.mark.parametrize("verify", [True, False])
+def test_pull_checks_the_digest_of_a_streamed_artifact(tmp_path: Path, streamed: list[str], verify: bool) -> None:
+    class _Tampered(_StreamingMixin, _BadDepArtifactClient):
+        pass
+
+    out, cache_dir = tmp_path / "out", tmp_path / "cache"
+    tampered = cache_dir / "blobs" / "sha256" / hashlib.sha256(b"tampered").hexdigest()
+    if verify:
+        with pytest.raises(IntegrityError, match="Digest mismatch for dependency artifact"):
+            _pull(_Tampered(), out, cache_dir=cache_dir)
+        assert list(out.iterdir()) == []
+        assert not tampered.exists()
+    else:
+        _pull(_Tampered(), out, cache_dir=cache_dir, verify_digests=False)
+        assert (out / "deps/dep-ns/dep-design/0.1.0/xc7z020/pynq/dep.bit").read_bytes() == b"tampered"
+        assert tampered.exists()  # under its own digest, never the one the manifest pins
+    assert streamed
+
+
+def test_download_artifacts_removes_a_streamed_file_that_does_not_match(tmp_path: Path) -> None:
+    class _Client:
+        def get_platform_manifest_bytes(self, *_a):
+            return _PULL_MANIFEST
+
+        def download_artifact(self, *_a):
+            raise AssertionError("not used")
+
+        def download_artifact_to_file(self, *args):
+            args[-1].write_bytes(b"wrong")
+            return 5, hashlib.sha256(b"wrong").hexdigest()
+
+    (tmp_path / "design.bit").write_bytes(b"verified earlier")
+    with pytest.raises(IntegrityError, match=r"Digest mismatch for design\.bit"):
+        _download_platform(_Client(), "a", "b", "1.0.0", "pynq-z2", "pynq", tmp_path, verify_digests=True, signer=None)
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["design.bit", "manifest.yaml"]
+    assert (tmp_path / "design.bit").read_bytes() == b"verified earlier"
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+def test_streamed_artifacts_follow_the_umask(tmp_path: Path, streamed: list[str]) -> None:
+    old = os.umask(0o022)
+    try:
+        _pull(_StreamingClient(), tmp_path / "a", cache_dir=tmp_path / "cache")
+        _pull(_StreamingClient(), tmp_path / "b", cache_dir=tmp_path / "cache")
+    finally:
+        os.umask(old)
+    files = [p for p in tmp_path.rglob("*") if p.is_file()]
+    assert files and {p.stat().st_mode & 0o777 for p in files} == {0o644}
+
+
+@pytest.mark.parametrize(
+    "break_cache",
+    [
+        _blobs_is_a_file,
+        pytest.param(
+            _blob_dir_not_searchable,
+            marks=pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes"),
+        ),
+    ],
+)
+@pytest.mark.parametrize("client_cls", [_FakeRegistryClient, _StreamingClient])
 def test_pull_succeeds_when_the_cache_cannot_be_written(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, break_cache
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, client_cls: type, break_cache
 ) -> None:
     """A broken cache only logs a warning; the pull itself still succeeds (#115)."""
-    _patch_all_rc(monkeypatch, _FakeRegistryClient)
+    _patch_all_rc(monkeypatch, client_cls)
     cache_dir = tmp_path / "cache"
     break_cache(cache_dir)
     try:
@@ -7344,7 +7467,7 @@ def test_verify_fails_for_a_rewritten_dependency(monkeypatch: pytest.MonkeyPatch
     digests["test-ns/lib:1.2.0"] = _OTHER_DIGEST
     _patch_all_rc(monkeypatch, _verify_client({ref: {"xc7z020/pynq": d} for ref, d in digests.items()})[0])
 
-    with pytest.raises(sdk_api.SDKError, match=r"deps/test-ns/lib/1\.2\.0/xc7z020/pynq") as exc_info:
+    with pytest.raises(sdk_api.SDKError, match=re.escape(str(Path("deps/test-ns/lib/1.2.0/xc7z020/pynq")))) as exc_info:
         sdk_api.verify(tmp_path)
     assert exc_info.value.code == ExitKind.INVALID
 

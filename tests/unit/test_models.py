@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import sys
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -3204,7 +3205,8 @@ class TestBoardDbSchema:
             reason = f"{custom}: 1 validation error for BoardDbFile\nboards.0.device_family\n"
         elif problem == "directory":
             custom.mkdir()
-            reason = f"Is a directory: '{custom}'"
+            # Windows refuses to open a directory with another error; both show the path's repr.
+            reason = f"{'Permission denied' if sys.platform == 'win32' else 'Is a directory'}: {str(custom)!r}"
         elif (
             problem == "boardpart"
         ):  # BOARDPART_UNIQUE across files: zcu104's boardpart is in the bundled official.yaml
