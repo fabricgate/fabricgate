@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import unicodedata
 from collections.abc import Iterator
 from typing import Any
@@ -15,6 +16,12 @@ from fabricgate.client.puller import _version_detail_to_index
 from fabricgate.models.api import requests
 from fabricgate.models.api.responses import ApiPlatformEntry, LicenseCheckResponse
 from fabricgate.models.common import reject_control_and_bidi, reject_document_control_and_bidi
+from fabricgate.models.declarative_ui import (
+    DeclarativeUi,
+    NumericDisplayWidget,
+    SelectWidget,
+    parse_declarative_ui_bytes,
+)
 from fabricgate.models.design_index import DesignIndex
 from fabricgate.models.platform_manifest import parse_platform_manifest, top_level_file_refs
 
@@ -488,3 +495,259 @@ class TestRequests:
     @pytest.mark.parametrize(("model", "field", "base"), _ALL_FIELDS)
     def test_accepts_legitimate_text(self, model: type[BaseModel], field: str, base: dict[str, Any], text: str) -> None:
         assert getattr(model.model_validate({**base, field: text}), field) == text
+
+
+# ---------------------------------------------------------------------------
+# Declarative UI (.fgui.json)
+# ---------------------------------------------------------------------------
+
+_UI_DOCUMENT: dict[str, Any] = {
+    "format": "fabricgate-ui/v1",
+    "title": "Blink demo",
+    "description": "Control panel for the blink design",
+    "layout": "grid",
+    "panels": [
+        {
+            "id": "main",
+            "title": "Main panel",
+            "description": "Primary registers",
+            "widgets": [
+                {
+                    "type": "numeric_display",
+                    "id": "w_num",
+                    "label": "Voltage",
+                    "target": "adc.ch0",
+                    "description": "Supply voltage",
+                    "scale": 0.01,
+                    "offset": 0.5,
+                    "unit": "V",
+                    "format": "fixed",
+                    "digits": 2,
+                    "poll_ms": 500,
+                },
+                {
+                    "type": "led",
+                    "id": "w_led",
+                    "label": "Ready",
+                    "target": "gpio.status.ready",
+                    "description": "Status LED",
+                    "color": "amber",
+                    "active_low": True,
+                    "poll_ms": 250,
+                },
+                {
+                    "type": "toggle",
+                    "id": "w_tog",
+                    "label": "Enable",
+                    "target": "gpio.ctrl.en",
+                    "description": "Enable output",
+                    "active_low": True,
+                },
+                {
+                    "type": "slider",
+                    "id": "w_sld",
+                    "label": "Duty",
+                    "target": "pwm.duty",
+                    "description": "PWM duty cycle",
+                    "scale": 0.5,
+                    "offset": 1.0,
+                    "unit": "%",
+                    "min": 0.0,
+                    "max": 100.0,
+                    "step": 0.5,
+                    "live": True,
+                },
+                {
+                    "type": "number_input",
+                    "id": "w_inp",
+                    "label": "Threshold",
+                    "target": "cmp.thresh",
+                    "description": "Trigger threshold",
+                    "scale": 1.0,
+                    "offset": 0.0,
+                    "unit": "mV",
+                    "min": 0.0,
+                    "max": 3300.0,
+                    "radix": "dec",
+                },
+                {
+                    "type": "select",
+                    "id": "w_sel",
+                    "label": "Mode",
+                    "target": "gpio.ctrl.mode",
+                    "description": "Operating mode",
+                    "options": [{"label": "Normal", "value": 0}, {"label": "Burst", "value": 1}],
+                },
+                {
+                    "type": "button",
+                    "id": "w_btn",
+                    "label": "Reset",
+                    "target": "gpio.cmd.reset",
+                    "description": "Pulse reset line",
+                    "action": "pulse",
+                    "value": 1,
+                    "release_value": 0,
+                    "pulse_ms": 200,
+                },
+            ],
+        }
+    ],
+}
+
+_UI_CONSTRAINED_KEYS = {"format", "layout", "id", "type", "target", "color", "radix", "action"}
+_UI_ALL_STRINGS = list(_strings(_UI_DOCUMENT))
+_UI_FREE_TEXT = [path for path in _UI_ALL_STRINGS if path[-1] not in _UI_CONSTRAINED_KEYS]
+_UI_PROSE_PATHS = {path for path in _UI_FREE_TEXT if path[-1] == "description"}
+# One representative path for each free-text field kind (document, panel, widget, scaled unit, select option).
+_UI_REPRESENTATIVE_FREE_TEXT: list[_Path] = [
+    ("title",),
+    ("description",),
+    ("panels", 0, "title"),
+    ("panels", 0, "description"),
+    ("panels", 0, "widgets", 0, "label"),
+    ("panels", 0, "widgets", 0, "description"),
+    ("panels", 0, "widgets", 0, "unit"),
+    ("panels", 0, "widgets", 5, "options", 0, "label"),
+]
+
+
+def _ui_with(path: _Path, char: str) -> bytes:
+    """The UI document as UTF-8 JSON bytes, with *char* inserted into the string at *path*."""
+    data = copy.deepcopy(_UI_DOCUMENT)
+    parent = _get(data, path[:-1])
+    text = parent[path[-1]]
+    parent[path[-1]] = text[:1] + char + text[1:]
+    return json.dumps(data, ensure_ascii=False).encode("utf-8")
+
+
+class TestDeclarativeUi:
+    def test_the_document_here_sets_every_field(self) -> None:
+        """So that a field added later is covered by these tests, or fails here."""
+
+        def unset(value: Any, path: str = "") -> Iterator[str]:
+            if isinstance(value, BaseModel):
+                for name in type(value).model_fields:
+                    yield from unset(getattr(value, name), f"{path}.{name}")
+            elif isinstance(value, list) and value:
+                for item in value:
+                    yield from unset(item, path)
+            elif value is None or value == [] or value == {}:
+                yield path
+
+        assert list(unset(DeclarativeUi.model_validate(_UI_DOCUMENT))) == []
+
+    @pytest.mark.parametrize("char", ["\x07", "\r", "\x1b", "\x9b", "\u200b", "\u202e", "\u2066", "\u2028"], ids=_ids)
+    @pytest.mark.parametrize("path", _UI_ALL_STRINGS)
+    def test_no_string_accepts_a_spoofing_character(self, path: _Path, char: str) -> None:
+        with pytest.raises(ValidationError) as exc:
+            parse_declarative_ui_bytes(_ui_with(path, char))
+        if path in _UI_FREE_TEXT:
+            msg = exc.value.errors()[0]["msg"]
+            assert _MESSAGE in msg
+            assert f"(U+{ord(char):04X})" in msg
+            assert msg.isprintable()
+
+    @pytest.mark.parametrize("char", _ALWAYS_REFUSED, ids=_ids)
+    @pytest.mark.parametrize("path", _UI_REPRESENTATIVE_FREE_TEXT)
+    def test_refuses_every_control_bidi_and_invisible_char(self, path: _Path, char: str) -> None:
+        with pytest.raises(ValidationError) as exc:
+            parse_declarative_ui_bytes(_ui_with(path, char))
+        msg = exc.value.errors()[0]["msg"]
+        assert _MESSAGE in msg
+        assert f"(U+{ord(char):04X})" in msg
+        assert msg.isprintable()
+
+    @pytest.mark.parametrize("char", ["\n", "\t"], ids=_ids)
+    @pytest.mark.parametrize("path", _UI_FREE_TEXT)
+    def test_newlines_and_tabs_only_in_descriptions(self, path: _Path, char: str) -> None:
+        raw = _ui_with(path, char)
+        if path in _UI_PROSE_PATHS:
+            doc = parse_declarative_ui_bytes(raw)
+            assert char in _get(doc.model_dump(), path)
+        else:
+            with pytest.raises(ValidationError, match=_MESSAGE) as exc:
+                parse_declarative_ui_bytes(raw)
+            assert f"(U+{ord(char):04X})" in exc.value.errors()[0]["msg"]
+
+    @pytest.mark.parametrize("text", ["line1\rline2", "line1\r\nline2"], ids=["cr", "crlf"])
+    @pytest.mark.parametrize("path", sorted(_UI_PROSE_PATHS))
+    def test_descriptions_refuse_carriage_return(self, path: _Path, text: str) -> None:
+        data = copy.deepcopy(_UI_DOCUMENT)
+        _get(data, path[:-1])[path[-1]] = text
+        with pytest.raises(ValidationError, match=_MESSAGE) as exc:
+            parse_declarative_ui_bytes(json.dumps(data).encode("utf-8"))
+        assert "(U+000D)" in exc.value.errors()[0]["msg"]
+
+    @pytest.mark.parametrize("char", ["\x07", "\x1b", "\r", "\u200b", "\u202e", "\ufeff", "\n", "\t"], ids=_ids)
+    @pytest.mark.parametrize("path", _UI_FREE_TEXT)
+    def test_a_published_document_is_still_read(self, path: _Path, char: str) -> None:
+        doc = parse_declarative_ui_bytes(_ui_with(path, char), published=True)
+        assert char in _get(doc.model_dump(), path)
+
+    @pytest.mark.parametrize("escape", [r"\ud83d", r"\udc00"])
+    @pytest.mark.parametrize("path", _UI_REPRESENTATIVE_FREE_TEXT)
+    def test_refuses_a_lone_surrogate(self, path: _Path, escape: str) -> None:
+        """A JSON escape can write a lone surrogate; pydantic rejects it before encoding."""
+        data = copy.deepcopy(_UI_DOCUMENT)
+        _get(data, path[:-1])[path[-1]] = "SENTINEL"
+        raw = json.dumps(data).replace("SENTINEL", f"a{escape}").encode("utf-8")
+        with pytest.raises(ValidationError) as exc:
+            parse_declarative_ui_bytes(raw)
+        (error,) = exc.value.errors()
+        assert error["loc"][-1] == path[-1]
+        assert error["type"] == "string_unicode"
+
+    @pytest.mark.parametrize("text", _LEGITIMATE, ids=_ids)
+    def test_accepts_legitimate_text(self, text: str) -> None:
+        unit = text[:24]
+        data = copy.deepcopy(_UI_DOCUMENT)
+        data["title"] = text
+        data["description"] = text
+        data["panels"][0]["title"] = text
+        data["panels"][0]["description"] = text
+        data["panels"][0]["widgets"][0]["label"] = text
+        data["panels"][0]["widgets"][0]["description"] = text
+        data["panels"][0]["widgets"][0]["unit"] = unit
+        data["panels"][0]["widgets"][5]["options"][0]["label"] = text
+        doc = parse_declarative_ui_bytes(json.dumps(data, ensure_ascii=False).encode("utf-8"))
+        assert doc.title == text
+        assert doc.description == text
+        assert doc.panels[0].title == text
+        assert doc.panels[0].description == text
+        first_widget = doc.panels[0].widgets[0]
+        assert isinstance(first_widget, NumericDisplayWidget)
+        assert first_widget.label == text
+        assert first_widget.description == text
+        assert first_widget.unit == unit
+        select_widget = doc.panels[0].widgets[5]
+        assert isinstance(select_widget, SelectWidget)
+        assert select_widget.options[0].label == text
+
+    def test_leading_file_bom_is_allowed_but_bom_in_text_is_refused(self) -> None:
+        raw = json.dumps(_UI_DOCUMENT).encode("utf-8")
+        assert parse_declarative_ui_bytes(b"\xef\xbb\xbf" + raw) == parse_declarative_ui_bytes(raw)
+        with pytest.raises(ValidationError, match=r"U\+FEFF"):
+            parse_declarative_ui_bytes(_ui_with(("title",), "\ufeff"))
+
+    @pytest.mark.parametrize(
+        ("path", "value", "expected_type"),
+        [
+            (("title",), "a" * 121, "string_too_long"),
+            (("description",), "a" * 501, "string_too_long"),
+            (("panels", 0, "title"), "", "string_too_short"),
+            (("panels", 0, "title"), "a" * 121, "string_too_long"),
+            (("panels", 0, "description"), "a" * 501, "string_too_long"),
+            (("panels", 0, "widgets", 0, "label"), "", "string_too_short"),
+            (("panels", 0, "widgets", 0, "label"), "a" * 81, "string_too_long"),
+            (("panels", 0, "widgets", 0, "description"), "a" * 201, "string_too_long"),
+            (("panels", 0, "widgets", 0, "unit"), "a" * 25, "string_too_long"),
+            (("panels", 0, "widgets", 5, "options", 0, "label"), "", "string_too_short"),
+            (("panels", 0, "widgets", 5, "options", 0, "label"), "a" * 81, "string_too_long"),
+        ],
+    )
+    def test_length_limits_keep_their_error_types(self, path: _Path, value: str, expected_type: str) -> None:
+        data = copy.deepcopy(_UI_DOCUMENT)
+        _get(data, path[:-1])[path[-1]] = value
+        with pytest.raises(ValidationError) as exc:
+            DeclarativeUi.model_validate(data)
+        assert exc.value.errors()[0]["type"] == expected_type

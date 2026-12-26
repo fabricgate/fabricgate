@@ -8,9 +8,9 @@ publisher (declarative-ui-schema.md).
 import json
 from typing import Annotated, Literal, NoReturn, Self, Union
 
-from pydantic import Field, FiniteFloat, field_validator, model_validator
+from pydantic import Field, FiniteFloat, ValidationInfo, field_validator, model_validator
 
-from fabricgate.models.common import FabricGateModel
+from fabricgate.models.common import FabricGateModel, LineText, is_published, reject_control_and_bidi
 
 UI_FORMAT: Literal["fabricgate-ui/v1"] = "fabricgate-ui/v1"
 MAX_UI_BYTES = 256 * 1024
@@ -29,9 +29,17 @@ class WidgetBase(FabricGateModel):
     """Fields every widget has; ``target`` is ``<ip>.<register>`` or ``<ip>.<register>.<field>``."""
 
     id: str = Field(pattern=ID_PATTERN)
-    label: str = Field(min_length=1, max_length=80)
+    label: LineText = Field(min_length=1, max_length=80)
     target: str = Field(pattern=TARGET_PATTERN)
     description: str | None = Field(default=None, max_length=200)
+
+    @field_validator("description")
+    @classmethod
+    def description_no_control_or_bidi(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject control and invisible format characters, except line feeds and tabs."""
+        if not is_published(info):
+            reject_control_and_bidi(value, allow_newlines=True)
+        return value
 
 
 class ScaledWidgetBase(WidgetBase):
@@ -46,6 +54,14 @@ class ScaledWidgetBase(WidgetBase):
     def check_scale_nonzero(cls, value: float) -> float:
         if value == 0:
             raise ValueError("scale must not be 0")
+        return value
+
+    @field_validator("unit")
+    @classmethod
+    def unit_no_control_or_bidi(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject control and invisible format characters."""
+        if not is_published(info):
+            reject_control_and_bidi(value)
         return value
 
 
@@ -97,7 +113,7 @@ class NumberInputWidget(ScaledWidgetBase):
 
 
 class SelectOption(FabricGateModel):
-    label: str = Field(min_length=1, max_length=80)
+    label: LineText = Field(min_length=1, max_length=80)
     value: Uint32
 
 
@@ -138,9 +154,17 @@ UiWidget = Annotated[
 
 class UiPanel(FabricGateModel):
     id: str = Field(pattern=ID_PATTERN)
-    title: str = Field(min_length=1, max_length=120)
+    title: LineText = Field(min_length=1, max_length=120)
     description: str | None = Field(default=None, max_length=500)
     widgets: list[UiWidget] = Field(min_length=1)
+
+    @field_validator("description")
+    @classmethod
+    def description_no_control_or_bidi(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject control and invisible format characters, except line feeds and tabs."""
+        if not is_published(info):
+            reject_control_and_bidi(value, allow_newlines=True)
+        return value
 
     @model_validator(mode="after")
     def check_unique_widget_ids(self) -> Self:
@@ -156,6 +180,22 @@ class DeclarativeUi(FabricGateModel):
     description: str | None = Field(default=None, max_length=500)
     layout: Literal["stack", "grid"] = "stack"
     panels: list[UiPanel] = Field(min_length=1, max_length=MAX_PANELS)
+
+    @field_validator("title")
+    @classmethod
+    def title_no_control_or_bidi(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject control and invisible format characters."""
+        if not is_published(info):
+            reject_control_and_bidi(value)
+        return value
+
+    @field_validator("description")
+    @classmethod
+    def description_no_control_or_bidi(cls, value: str | None, info: ValidationInfo) -> str | None:
+        """Reject control and invisible format characters, except line feeds and tabs."""
+        if not is_published(info):
+            reject_control_and_bidi(value, allow_newlines=True)
+        return value
 
     @model_validator(mode="after")
     def check_panels(self) -> Self:
@@ -177,8 +217,11 @@ def _reject_constant(name: str) -> NoReturn:
     raise ValueError(f"{name} is not allowed in a declarative UI document")
 
 
-def parse_declarative_ui_bytes(raw: bytes) -> DeclarativeUi:
+def parse_declarative_ui_bytes(raw: bytes, *, published: bool = False) -> DeclarativeUi:
     """Parse and validate a ``.fgui.json`` document: UTF-8 JSON of at most :data:`MAX_UI_BYTES` bytes.
+
+    *published*: the document is already in the registry. Text is then not checked for control and
+    invisible format characters, so documents published earlier stay readable.
 
     Raises ``ValueError`` (a pydantic ``ValidationError`` among them) when *raw* is not a valid document.
     """
@@ -189,4 +232,4 @@ def parse_declarative_ui_bytes(raw: bytes) -> DeclarativeUi:
         data = json.loads(raw.decode("utf-8-sig"), parse_constant=_reject_constant)
     except RecursionError:
         raise ValueError("nested too deeply") from None
-    return DeclarativeUi.model_validate(data)
+    return DeclarativeUi.model_validate(data, context={"published": published})
