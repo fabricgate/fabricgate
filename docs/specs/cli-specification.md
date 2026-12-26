@@ -267,6 +267,7 @@ Published: fabricgate/blink:1.0.0 (2 platforms)
 **Validation before upload:**
 - Design Index schema validation
 - All Platform Manifests schema validation. A `device_family` that is not the family of any board in the Board DB prints a warning and is pushed as is (platform-manifest-schema.md §2.10)
+- Size limits before uploading artifacts: the serialized Design Index (skipped by `--add-platform`, which does not send the index) and each Platform Manifest are at most 16 KiB (`16384` bytes), and `README.md` is at most 1 MB (exit 3; client-behavior.md §3.3)
 - All artifact files exist and match declared SHA-256 digests
 - Every file push reads from the project (the index, `README.md`, manifests, artifacts, the attestation bundle) is a regular file inside the project directory: a symbolic link, a path that resolves outside the project (through a symlinked directory) or a directory is refused (exit 3)
 - `README.md`, when present, has no control characters (line feeds, tabs and CRLF line ends are accepted), no invisible or bidirectional format characters (U+200C and U+200D are accepted) and no U+2028 or U+2029 (exit 3). A single leading UTF-8 BOM (U+FEFF) is not an error: push sends the README without it and does not change the file on disk. A second one, or U+FEFF anywhere else, is refused
@@ -370,7 +371,7 @@ Added to myns/my-design:1.0.0: tangnano20k/nanopynq
 
 - プロジェクトの形は通常の push と同じ。指定したプラットフォームは index に載っていなければならない（無ければ exit 3）。指定しないプラットフォームのフォルダは読まないので、手元に無くてもよい。
 - 指定したプラットフォームには、通常の push と同じ検査をする（上記「Validation before upload」。`--artifact-url` の未宣言 filename も、指定したプラットフォームの manifest だけで判定する）。アーティファクトはオブジェクトストレージへ直接アップロードし、そのあと 1 プラットフォームにつき 1 リクエストを、指定した順に送る。途中で失敗したら、そこで止めて、足し終えたプラットフォームをメッセージに出す: `Added <platforms> to <ref>, then adding <platform> failed: <理由>`。終了コードは失敗した理由のもの。
-- index、`README.md`、index の項目の `speed_grade` は送らない（`README.md` は送らないが、通常の push と同じく検査はする）。index の項目に `speed_grade` があると、registry に届かず黙って消えるので、何も送らずに exit 3 にする（その項目から `speed_grade` を外すか、新しいバージョンを公開する）。
+- index、`README.md`、index の項目の `speed_grade` は送らない（`README.md` は読まず、検査もしない）。index の項目に `speed_grade` があると、registry に届かず黙って消えるので、何も送らずに exit 3 にする（その項目から `speed_grade` を外すか、新しいバージョンを公開する）。
 - registry が断ったとき（バージョンが無い、yank 済み、そのプラットフォームがすでにある `PLATFORM_EXISTS`、`bitstream_type` が既存のプラットフォームと違う `BITSTREAM_TYPE_CONFLICT` など）は、そのプラットフォームを足さずに、応答に応じた終了コード（§2.1）で終わる。
 - 昇格（`custom-*` → `generic-*`）はしない。`--yes` は使えず（exit 2）、プロンプトも出さない。SDK の `board_override` との同時指定も exit 3。
 - 上位の参照（`simulation` など）を持つ manifest を足したときは、通常の push と同じく版の詳細を読んで確かめる。保存されていなければ exit 4 で、文言は `Added platforms to <ref>, but the registry did not store <file> for <platform>: ...`。プラットフォームは取り除けないので、yank ではなく、参照を外した新しいバージョンの公開を案内する。

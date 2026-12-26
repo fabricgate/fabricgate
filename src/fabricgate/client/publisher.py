@@ -87,6 +87,13 @@ class PublishError(Exception):
 
 MAX_NPQ_BYTES = 1024 * 1024
 MAX_README_BYTES = 1024 * 1024  # the registry refuses a larger readme part (docs/specs/client-behavior.md)
+MAX_YAML_PART_BYTES = 16 * 1024  # the registry refuses a larger index or manifest part (docs/specs/client-behavior.md)
+
+
+def _check_yaml_part_size(content: bytes, label: str) -> None:
+    """Refuse an index or manifest part past the registry's limit before artifacts are uploaded."""
+    if len(content) > MAX_YAML_PART_BYTES:
+        raise PublishError(f"{label} is larger than {MAX_YAML_PART_BYTES} bytes ({len(content)} bytes)")
 
 
 def check_npq(content: bytes, *, name: str, board: str, bitstream_file: str, bitstream_sha256: str) -> None:
@@ -184,13 +191,17 @@ def collect_artifacts(
     sha_warnings: list[str] | None = None,
     skip_sha_check: bool = False,
     artifact_urls: Mapping[str, str] | None = None,
+    *,
+    include_index: bool = True,
+    include_readme: bool = True,
 ) -> dict[str, bytes]:
     """Collect all files required for a publish upload.
 
     Returns a mapping of ``{field_name: content}`` ready for multipart upload.
     Field names match the registry API contract:
-    - ``index``                               → the design index YAML
+    - ``index``                               → the design index YAML, when *include_index* is ``True``
     - ``readme``                              → ``README.md`` next to the index, when present
+      and *include_readme* is ``True``
     - ``platform:{pid}:manifest``             → each platform manifest
     - ``platform:{pid}:artifact:{file}``      → artifact files referenced in manifests
     - ``platform:{pid}:artifact-url:{file}``  → the https URL for a file in *artifact_urls*
@@ -205,6 +216,10 @@ def collect_artifacts(
     A placeholder artifact ``sha256`` (see :func:`_is_placeholder_sha256`) is replaced
     by the hash of the local file in the uploaded manifest; the file on disk is not
     changed. *skip_sha_check* has no effect and is kept for compatibility.
+
+    When *include_index* is False (used by ``--add-platform``, which does not send
+    the Design Index), the ``index`` part is omitted and its byte-length limit is
+    not checked.
     """
     files: dict[str, bytes] = {}
     # Loaded at the first manifest with a device_family, and only once, so a broken Board DB warns once per push.
@@ -217,27 +232,28 @@ def collect_artifacts(
     unmatched_urls = set(artifact_urls)
 
     # Parsed from the file rather than dumped from *index*, so only the digests change.
-    index_path = _find_index_path(project_dir)
+    index_path = _find_index_path(project_dir) if include_index else None
     index_data: dict[str, Any] | None = None
     if index_path is not None:
         files["index"] = index_path.read_bytes()
         index_data = load_yaml(files["index"])
-    readme_path = project_dir / "README.md"
-    if _project_file(project_dir, readme_path):
-        # Checked here: push uploads the artifacts before the parts, so a refused readme would come too late.
-        readme = readme_path.read_bytes()
-        if len(readme) > MAX_README_BYTES:
-            raise PublishError(f"{readme_path} is larger than {MAX_README_BYTES} bytes")
-        try:
-            readme_text = readme.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
-        try:
-            # One leading BOM, which some editors write, is dropped, as DesignReadmeUpdateRequest does.
-            reject_document_control_and_bidi(readme_text.removeprefix("\ufeff"))
-        except ValueError as exc:
-            raise PublishError(f"{readme_path}: {exc}") from None
-        files["readme"] = readme.removeprefix(b"\xef\xbb\xbf")
+    if include_readme:
+        readme_path = project_dir / "README.md"
+        if _project_file(project_dir, readme_path):
+            # Checked here: push uploads the artifacts before the parts, so a refused readme would come too late.
+            readme = readme_path.read_bytes()
+            if len(readme) > MAX_README_BYTES:
+                raise PublishError(f"{readme_path} is larger than {MAX_README_BYTES} bytes")
+            try:
+                readme_text = readme.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
+            try:
+                # One leading BOM, which some editors write, is dropped, as DesignReadmeUpdateRequest does.
+                reject_document_control_and_bidi(readme_text.removeprefix("\ufeff"))
+            except ValueError as exc:
+                raise PublishError(f"{readme_path}: {exc}") from None
+            files["readme"] = readme.removeprefix(b"\xef\xbb\xbf")
 
     platform_keys = [str(entry.platform) for entry in index.platforms]
     if repeated := sorted({key for key in platform_keys if platform_keys.count(key) > 1}):
@@ -358,6 +374,9 @@ def collect_artifacts(
             manifest_bytes = _fill_placeholder_sha256(manifest_bytes, filled, manifest_rel)
             files[f"platform:{platform_key}:manifest"] = manifest_bytes
 
+        # Checked after placeholder filling so the byte length matches what push sends.
+        _check_yaml_part_size(manifest_bytes, str(manifest_path))
+
         # `fabricgate build` writes a placeholder digest; anything else that differs was written by hand.
         digest = _manifest_digest(manifest_bytes)
         declared = str(entry.digest)
@@ -393,8 +412,10 @@ def collect_artifacts(
         msg = f"Artifact URLs for files not declared in any platform manifest: {', '.join(sorted(unmatched_urls))}"
         raise PublishError(msg)
 
-    if index_data is not None:
-        files["index"] = _dump_yaml(index_data, "The Design Index")
+    if index_data is not None and index_path is not None:
+        index_bytes = _dump_yaml(index_data, "The Design Index")
+        _check_yaml_part_size(index_bytes, str(index_path))
+        files["index"] = index_bytes
     return files
 
 
@@ -446,10 +467,13 @@ def promote_platforms(files: Mapping[str, bytes], promotions: Mapping[str, str])
                 raise PublishError(msg)
             manifest["board"] = new_id.split("/", 1)[0]
             data = _dump_yaml(manifest, f"The manifest of {platform_id}")
+            _check_yaml_part_size(data, f"The manifest of {new_id}")
             for entry in index["platforms"]:
                 if entry["platform"] == platform_id:
                     entry["platform"] = new_id
                     entry["digest"] = _manifest_digest(data)
         promoted[f"platform:{new_id}:{part}"] = data
-    promoted["index"] = _dump_yaml(index, "The Design Index")
+    index_bytes = _dump_yaml(index, "The Design Index")
+    _check_yaml_part_size(index_bytes, "The Design Index")
+    promoted["index"] = index_bytes
     return promoted

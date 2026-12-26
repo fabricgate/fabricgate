@@ -216,8 +216,9 @@ def push(
         Platform IDs (e.g. ``["tangnano20k/nanopynq"]``) to add to the version
         the index names, which is already published, instead of publishing it.
         Only these platforms are read from the project and sent; the index and
-        README are not sent.  Each platform is added with its own request, in
-        order: when one fails, the error names those already added.
+        README are not sent (and the README is not read).  Each platform is
+        added with its own request, in order: when one fails, the error names
+        those already added.
 
     Returns
     -------
@@ -259,6 +260,8 @@ def push(
             sha_warnings=sha_warnings,
             skip_sha_check=skip_sha_check,
             artifact_urls=artifact_urls,
+            include_index=add_platforms is None,
+            include_readme=add_platforms is None,
         )
         # Board promotion: files are collected from the custom-* directories on
         # disk, then the parts are renamed to the generic-* platform.
