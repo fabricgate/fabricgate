@@ -184,6 +184,8 @@ def collect_artifacts(
     sha_warnings: list[str] | None = None,
     skip_sha_check: bool = False,
     artifact_urls: Mapping[str, str] | None = None,
+    *,
+    include_readme: bool = True,
 ) -> dict[str, bytes]:
     """Collect all files required for a publish upload.
 
@@ -191,6 +193,7 @@ def collect_artifacts(
     Field names match the registry API contract:
     - ``index``                               → the design index YAML
     - ``readme``                              → ``README.md`` next to the index, when present
+      and *include_readme* is ``True``
     - ``platform:{pid}:manifest``             → each platform manifest
     - ``platform:{pid}:artifact:{file}``      → artifact files referenced in manifests
     - ``platform:{pid}:artifact-url:{file}``  → the https URL for a file in *artifact_urls*
@@ -222,22 +225,23 @@ def collect_artifacts(
     if index_path is not None:
         files["index"] = index_path.read_bytes()
         index_data = load_yaml(files["index"])
-    readme_path = project_dir / "README.md"
-    if _project_file(project_dir, readme_path):
-        # Checked here: push uploads the artifacts before the parts, so a refused readme would come too late.
-        readme = readme_path.read_bytes()
-        if len(readme) > MAX_README_BYTES:
-            raise PublishError(f"{readme_path} is larger than {MAX_README_BYTES} bytes")
-        try:
-            readme_text = readme.decode("utf-8")
-        except UnicodeDecodeError as exc:
-            raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
-        try:
-            # One leading BOM, which some editors write, is dropped, as DesignReadmeUpdateRequest does.
-            reject_document_control_and_bidi(readme_text.removeprefix("\ufeff"))
-        except ValueError as exc:
-            raise PublishError(f"{readme_path}: {exc}") from None
-        files["readme"] = readme.removeprefix(b"\xef\xbb\xbf")
+    if include_readme:
+        readme_path = project_dir / "README.md"
+        if _project_file(project_dir, readme_path):
+            # Checked here: push uploads the artifacts before the parts, so a refused readme would come too late.
+            readme = readme_path.read_bytes()
+            if len(readme) > MAX_README_BYTES:
+                raise PublishError(f"{readme_path} is larger than {MAX_README_BYTES} bytes")
+            try:
+                readme_text = readme.decode("utf-8")
+            except UnicodeDecodeError as exc:
+                raise PublishError(f"{readme_path} is not UTF-8: {exc}") from None
+            try:
+                # One leading BOM, which some editors write, is dropped, as DesignReadmeUpdateRequest does.
+                reject_document_control_and_bidi(readme_text.removeprefix("\ufeff"))
+            except ValueError as exc:
+                raise PublishError(f"{readme_path}: {exc}") from None
+            files["readme"] = readme.removeprefix(b"\xef\xbb\xbf")
 
     platform_keys = [str(entry.platform) for entry in index.platforms]
     if repeated := sorted({key for key in platform_keys if platform_keys.count(key) > 1}):
