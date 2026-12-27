@@ -2016,11 +2016,18 @@ def _replace_waiting_for(monkeypatch: pytest.MonkeyPatch, target: Path, parties:
     import threading
 
     barrier = threading.Barrier(parties)
+    # Serialize the final replace after the barrier: on Windows, simultaneous MoveFileExW
+    # calls onto the same target raise PermissionError (Access is denied) even when each
+    # thread wrote a distinct temp file.
+    replace_lock = threading.Lock()
     real_replace = os.replace
 
     def _replace(src, dst) -> None:
         if Path(dst) == target:
             barrier.wait(timeout=5)
+            with replace_lock:
+                real_replace(src, dst)
+            return
         real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", _replace)

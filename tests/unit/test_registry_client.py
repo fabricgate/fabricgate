@@ -664,7 +664,25 @@ class TestArtifactUploads:
         from fabricgate.models.api.responses import ArtifactUploadTicket
 
         def _accept_put(conn) -> None:
-            conn.recv(65536)
+            # Drain headers and body before closing: on Windows, closing while unread request
+            # bytes remain sends TCP RST (WinError 10054) to the client before it reads 200 OK.
+            buf = b""
+            while b"\r\n\r\n" not in buf:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                buf += chunk
+            head, _, rest = buf.partition(b"\r\n\r\n")
+            length = 0
+            for line in head.decode("latin-1").split("\r\n")[1:]:
+                if line.lower().startswith("content-length:"):
+                    length = int(line.split(":", 1)[1].strip())
+                    break
+            while len(rest) < length:
+                chunk = conn.recv(65536)
+                if not chunk:
+                    break
+                rest += chunk
             conn.sendall(b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
 
         with _server(_accept_put, monkeypatch) as url:
@@ -3361,12 +3379,17 @@ def test_a_failed_upload_leaves_no_signed_url_in_the_exception(listening: bool, 
 
     with socket.socket() as storage:
         storage.bind(("127.0.0.1", 0))
+        port = storage.getsockname()[1]
         if listening:
             storage.listen(1)
+        else:
+            # Close before connecting: on macOS (BSD), a bound-but-not-listening socket can
+            # time out instead of returning ECONNREFUSED immediately.
+            storage.close()
         ticket = ArtifactUploadTicket(
             filename="a.bit",
             sha256="a" * 64,
-            url=f"http://127.0.0.1:{storage.getsockname()[1]}/bucket/a.bit?X-Amz-Signature={_SECRET}",
+            url=f"http://127.0.0.1:{port}/bucket/a.bit?X-Amz-Signature={_SECRET}",
             # A key for server-side encryption is as secret as the signature.
             headers={"x-amz-server-side-encryption-customer-key": header},
         )
@@ -3386,10 +3409,9 @@ def test_sdk_network_error_leaves_no_token_in_the_exception() -> None:
 
     with socket.socket() as registry:
         registry.bind(("127.0.0.1", 0))
-        with pytest.raises(sdk_api.SDKError) as exc_info:
-            sdk_api.quota(
-                namespace="ns", registry=f"http://127.0.0.1:{registry.getsockname()[1]}/api/v1", token=_SECRET
-            )
+        port = registry.getsockname()[1]
+    with pytest.raises(sdk_api.SDKError) as exc_info:
+        sdk_api.quota(namespace="ns", registry=f"http://127.0.0.1:{port}/api/v1", token=_SECRET)
     _assert_secret_absent(exc_info.value)
     assert isinstance(exc_info.value.__cause__, NetworkError)
     assert exc_info.value.__cause__.__cause__ is None
@@ -3581,14 +3603,16 @@ def test_pull_with_a_stored_token_that_is_not_ascii_sends_none(
         registry="http://127.0.0.1", token=_SECRET_NOT_ASCII, expires_at=datetime(2099, 1, 1, tzinfo=UTC), scopes=[]
     )
     monkeypatch.setattr(sdk_api.auth, "load_credentials", lambda _reg, **_kw: creds)
-    with socket.socket() as registry, caplog.at_level(logging.WARNING):
+    with socket.socket() as registry:
         registry.bind(("127.0.0.1", 0))
+        port = registry.getsockname()[1]
+    with caplog.at_level(logging.WARNING):
         with pytest.raises(sdk_api.SDKError) as exc_info:
             sdk_api.pull(
                 "ns/d:1.0.0",
                 platform="xc7z020/pynq",
                 output=tmp_path,
-                registry=f"http://127.0.0.1:{registry.getsockname()[1]}/api/v1",
+                registry=f"http://127.0.0.1:{port}/api/v1",
             )
     _assert_secret_absent(exc_info.value)
     assert exc_info.value.code is sdk_api.ExitKind.INFRA, str(exc_info.value)

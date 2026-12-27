@@ -711,12 +711,16 @@ def test_logout_reports_the_removal_when_the_client_cannot_be_built(monkeypatch,
     keychain[_REVOKE_REGISTRY] = _saved(_REVOKE_REGISTRY)
     sent = _answer_revoke(monkeypatch, lambda _request: httpx2.Response(200, json={}))
 
-    result = CliRunner().invoke(
-        main,
-        ["--json", "--registry", _REVOKE_REGISTRY, "logout"],
-        # Both cases: a lower-case variable a developer has set would win over the upper-case one.
-        env={"ALL_PROXY": "socks://127.0.0.1:1/", "all_proxy": "socks://127.0.0.1:1/", "NO_PROXY": "", "no_proxy": ""},
-    )
+    # Clear all proxy variables (upper and lower case) via monkeypatch rather than passing both
+    # cases to CliRunner(env=...): on Windows os.environ is case-insensitive, so Click's env
+    # restoration would save the newly written value as the "old" value and leak ALL_PROXY to
+    # subsequent tests.
+    for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+        monkeypatch.delenv(name.lower(), raising=False)
+    monkeypatch.setenv("ALL_PROXY", "socks://127.0.0.1:1/")
+
+    result = CliRunner().invoke(main, ["--json", "--registry", _REVOKE_REGISTRY, "logout"])
 
     assert result.exit_code == 0, result.output
     assert sent == []
@@ -1951,6 +1955,7 @@ def test_cache_dir_tilde_is_expanded(monkeypatch, tmp_path, use_env: bool) -> No
         )
 
     monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.setenv("USERPROFILE", str(tmp_path))
     monkeypatch.setattr("fabricgate.cli.commands.pull.sdk_api.pull", _fake_pull)
     if use_env:
         monkeypatch.setenv("FG_CACHE_DIR", "~/fgc")
