@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import functools
+import hashlib
+import io
 import ipaddress
 import json
 import logging
@@ -14,6 +16,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractContextManager, contextmanager, nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from time import monotonic
 from typing import TYPE_CHECKING, Any, ParamSpec, Protocol, TypeVar, runtime_checkable
 from urllib.parse import quote
@@ -22,6 +25,7 @@ import httpcore2  # httpx2's own transport layer, installed with it at the same 
 import httpx2
 from pydantic import BaseModel, ValidationError
 
+from fabricgate.client._files import replacing
 from fabricgate.client.errors import FailureKind
 from fabricgate.models.api.errors import ErrorDetail, ErrorResponse
 from fabricgate.models.api.requests import PLAYGROUND_SCHEMA, PlaygroundCell
@@ -191,7 +195,7 @@ class ResponseTooLargeError(RegistryError):
 
 
 MAX_DOWNLOAD_BYTES = 512 * 1024 * 1024
-"""Largest artifact ``download_artifact`` accepts: the registry's default limit for an external artifact URL."""
+"""Largest artifact a download accepts: the registry's default limit for an external artifact URL."""
 
 MAX_RESPONSE_BYTES = 8 * 1024 * 1024
 """Largest JSON or Platform Manifest response the client reads.
@@ -820,6 +824,37 @@ def _part_content_type(field_name: str) -> str:
     return "application/octet-stream"
 
 
+def _artifact_chunks(
+    resp: httpx2.Response, filename: str, on_progress: Callable[[int, int | None], None] | None
+) -> Iterator[bytes]:
+    """The decoded body of artifact response *resp*, held to :data:`MAX_DOWNLOAD_BYTES` and a minimum rate.
+
+    *on_progress* is called before the first chunk and each time the caller is done with one.
+    """
+    too_large = ResponseTooLargeError(f"{filename} is larger than {MAX_DOWNLOAD_BYTES} bytes; refusing to download it.")
+    length = resp.headers.get("Content-Length")
+    total = int(length) if length is not None and length.isdigit() else None
+    if total is not None and total > MAX_DOWNLOAD_BYTES:
+        raise too_large
+    expected = MAX_DOWNLOAD_BYTES if total is None else total
+    _read_within(resp, DOWNLOAD_GRACE_SECONDS + expected / MIN_DOWNLOAD_RATE)
+    if on_progress is not None:
+        on_progress(0, total)
+    size = 0
+    for chunk in resp.iter_bytes():
+        # Decoded bytes are counted, so a small compressed body cannot expand past the limit.
+        size += len(chunk)
+        if size > MAX_DOWNLOAD_BYTES:
+            raise too_large
+        yield chunk
+        if on_progress is not None:
+            # Bytes on the wire, which is what Content-Length counts (also when compressed).
+            on_progress(resp.num_bytes_downloaded, total)
+    if on_progress is not None:
+        # The last chunk on the wire can decode to nothing (a gzip trailer), so report the end once more.
+        on_progress(resp.num_bytes_downloaded, total)
+
+
 class RegistryClient:
     """Synchronous HTTP client for the FabricGate Registry API."""
 
@@ -976,11 +1011,58 @@ class RegistryClient:
     ) -> bytes:
         """Download an artifact file (follows redirects, but not from https to plain http).
 
+        The whole artifact is held in memory; :meth:`download_artifact_to_file` does not.
         A body larger than :data:`MAX_DOWNLOAD_BYTES` raises :class:`ResponseTooLargeError`.
 
         *on_progress* is called with ``(bytes_received, total_bytes)`` before the
         body arrives and after each chunk; *total_bytes* is the Content-Length, or
         ``None`` when the response has none.
+        """
+        # BytesIO, not a list or a bytearray: getvalue() hands over its buffer, so there is never a second copy.
+        body = io.BytesIO()
+        with self._artifact_response(namespace, design, version, board_id, runtime, filename) as resp:
+            for chunk in _artifact_chunks(resp, filename, on_progress):
+                body.write(chunk)
+        return body.getvalue()
+
+    @_transport_errors
+    def download_artifact_to_file(
+        self,
+        namespace: str,
+        design: str,
+        version: str,
+        board_id: str,
+        runtime: str,
+        filename: str,
+        dest: Path,
+        *,
+        on_progress: Callable[[int, int | None], None] | None = None,
+    ) -> tuple[int, str]:
+        """Download an artifact into *dest* without holding it in memory; return its size and SHA-256 (hex).
+
+        The same checks, limits and *on_progress* calls as :meth:`download_artifact`. The body goes to a temporary
+        file in *dest*'s directory, which must exist, and replaces *dest* only once it is complete; on any error the
+        temporary file is removed. The digest is returned, not checked. A file system error is an ``OSError``.
+        """
+        digest = hashlib.sha256()
+        size = 0
+        with (
+            self._artifact_response(namespace, design, version, board_id, runtime, filename) as resp,
+            replacing(dest) as f,
+        ):
+            for chunk in _artifact_chunks(resp, filename, on_progress):
+                f.write(chunk)
+                digest.update(chunk)
+                size += len(chunk)
+        return size, digest.hexdigest()
+
+    @contextmanager
+    def _artifact_response(
+        self, namespace: str, design: str, version: str, board_id: str, runtime: str, filename: str
+    ) -> Iterator[httpx2.Response]:
+        """The successful response to an artifact download, redirects followed, its body not yet read.
+
+        Read the body with :func:`_artifact_chunks` inside the block, which holds the download's deadline.
         """
         path = (
             f"/namespaces/{_seg(namespace)}/designs/{_seg(design)}/versions/{_seg(version)}"
@@ -1029,40 +1111,9 @@ class RegistryClient:
                 if not resp.is_success:
                     # Only the error envelope is parsed: read a bounded prefix, never an endless body.
                     _raise_for_status(_read_error(resp))
-                return self._read_artifact(resp, filename, on_progress)
+                yield resp
             finally:
                 resp.close()
-
-    @staticmethod
-    def _read_artifact(
-        resp: httpx2.Response, filename: str, on_progress: Callable[[int, int | None], None] | None
-    ) -> bytes:
-        too_large = ResponseTooLargeError(
-            f"{filename} is larger than {MAX_DOWNLOAD_BYTES} bytes; refusing to download it."
-        )
-        length = resp.headers.get("Content-Length")
-        total = int(length) if length is not None and length.isdigit() else None
-        if total is not None and total > MAX_DOWNLOAD_BYTES:
-            raise too_large
-        expected = MAX_DOWNLOAD_BYTES if total is None else total
-        _read_within(resp, DOWNLOAD_GRACE_SECONDS + expected / MIN_DOWNLOAD_RATE)
-        if on_progress is not None:
-            on_progress(0, total)
-        chunks: list[bytes] = []
-        size = 0
-        for chunk in resp.iter_bytes():
-            # Decoded bytes are counted, so a small compressed body cannot expand past the limit.
-            size += len(chunk)
-            if size > MAX_DOWNLOAD_BYTES:
-                raise too_large
-            chunks.append(chunk)
-            if on_progress is not None:
-                # Bytes on the wire, which is what Content-Length counts (also when compressed).
-                on_progress(resp.num_bytes_downloaded, total)
-        if on_progress is not None:
-            # The last chunk on the wire can decode to nothing (a gzip trailer), so report the end once more.
-            on_progress(resp.num_bytes_downloaded, total)
-        return b"".join(chunks)
 
     # ---- Auth ----
 

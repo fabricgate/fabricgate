@@ -241,12 +241,14 @@ class TestAuth:
     def test_load_missing(self, tmp_path: Path, file_credentials: None) -> None:
         assert load_credentials("x", tmp_path / "no.json") is None
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
     def test_file_permissions(self, tmp_path: Path, file_credentials: None) -> None:
         p = tmp_path / "creds.json"
         save_credentials(self._cred(), p)
         # 0600 = owner-only read/write
         assert p.stat().st_mode & 0o777 == 0o600
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
     def test_file_never_readable_by_others_while_writing(
         self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -288,11 +290,13 @@ class TestAuth:
         assert modes == [0o600]
         assert p.stat().st_mode & 0o777 == 0o600
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
     def test_parent_dir_created_owner_only(self, tmp_path: Path, file_credentials: None) -> None:
         p = tmp_path / "sub" / "creds.json"
         save_credentials(self._cred(), p)
         assert p.parent.stat().st_mode & 0o777 == 0o700
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes; Windows cannot replace an open file")
     def test_fd_opened_while_0644_never_sees_new_token(self, tmp_path: Path, file_credentials: None) -> None:
         """0644 の間に開かれた fd は、chmod 後も有効なので新しいトークンが見えてはいけない。"""
         p = tmp_path / "creds.json"
@@ -535,6 +539,129 @@ class TestAuth:
         loaded = load_credentials("https://r.example.com", p)
         assert loaded is not None
         assert loaded.token == "tok-abc"
+
+    @pytest.mark.parametrize(
+        "registry",
+        [
+            "http://registry.example.com/api/v1",
+            "HTTP://registry.example.com",
+            "http://user:url-password@10.0.0.5:8000/api/v1",
+            "http://localhost.example.com",
+        ],
+    )
+    def test_token_env_for_a_plain_http_registry_is_warned_about(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, registry: str
+    ) -> None:
+        monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_from_env")
+        with caplog.at_level(logging.DEBUG):
+            loaded = load_credentials(registry)
+        assert loaded is not None and loaded.token == "fgk_from_env"
+        [record] = caplog.records
+        assert record.levelno == logging.WARNING
+        assert "FABRICGATE_TOKEN" in record.getMessage() and "http://" in record.getMessage()
+        assert "fgk_from_env" not in caplog.text
+        assert "url-password" not in caplog.text
+
+    @pytest.mark.parametrize(
+        "registry",
+        [
+            "https://registry.example.com/api/v1",
+            "http://localhost:8000/api/v1",
+            "http://127.0.0.1:8000/api/v1",
+            "http://[::1]:8000/api/v1",
+            "http://[::1",  # not a URL: RegistryClient reports it
+        ],
+    )
+    def test_token_env_is_not_warned_about_for_https_or_the_local_machine(
+        self, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, registry: str
+    ) -> None:
+        monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_from_env")
+        assert load_credentials(registry) is not None
+        assert caplog.records == []
+
+    def test_stored_credentials_for_a_plain_http_registry_are_not_warned_about(
+        self,
+        tmp_path: Path,
+        file_credentials: None,
+        monkeypatch: pytest.MonkeyPatch,
+        caplog: pytest.LogCaptureFixture,
+    ) -> None:
+        """The warning is about the variable, which include_env=False does not read."""
+        monkeypatch.setenv("FABRICGATE_TOKEN", "fgk_from_env")
+        assert load_credentials("http://r.example.com", tmp_path / "creds.json", include_env=False) is None
+        assert caplog.records == []
+
+    def test_without_the_keyring_package_the_file_is_used(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setitem(sys.modules, "keyring", None)  # makes "import keyring" an ImportError
+        p = tmp_path / "creds.json"
+
+        assert save_credentials(self._cred(), p) == "file"
+        loaded = load_credentials("https://r.example.com", p)
+        assert loaded is not None and loaded.token == "tok-abc"
+        assert delete_credentials("https://r.example.com", p) == ["file"]
+        assert load_credentials("https://r.example.com", p) is None
+
+    @pytest.mark.parametrize("error", ["NoKeyringError", "RuntimeError"])
+    def test_a_keyring_that_raises_falls_back_to_the_file(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, error: str
+    ) -> None:
+        import keyring as _keyring_module
+        from keyring.errors import NoKeyringError
+
+        exc = {"NoKeyringError": NoKeyringError, "RuntimeError": RuntimeError}[error]
+
+        def _fail(*_args: str) -> None:
+            raise exc("backend broke")
+
+        for name in ("get_password", "set_password", "delete_password"):
+            monkeypatch.setattr(_keyring_module, name, _fail)
+        p = tmp_path / "creds.json"
+
+        with caplog.at_level(logging.DEBUG):
+            assert save_credentials(self._cred(), p) == "file"
+            loaded = load_credentials("https://r.example.com", p)
+            assert loaded is not None and loaded.token == "tok-abc"
+            if error == "NoKeyringError":
+                assert delete_credentials("https://r.example.com", p) == ["file"]
+            else:
+                # The keychain may still hold an entry, so the logout is not reported as complete.
+                with pytest.raises(OSError, match="cannot be checked"):
+                    delete_credentials("https://r.example.com", p)
+        assert json.loads(p.read_text(encoding="utf-8")) == {}
+        assert "falling back to file" in caplog.text
+        assert "tok-abc" not in caplog.text
+
+    @pytest.mark.parametrize("failing", ["write", "replace"])
+    def test_a_failed_save_removes_its_temporary_file_and_keeps_the_old_one(
+        self, tmp_path: Path, file_credentials: None, monkeypatch: pytest.MonkeyPatch, failing: str
+    ) -> None:
+        import fabricgate.client.auth as auth_module
+
+        p = tmp_path / "creds.json"
+        save_credentials(self._cred(), p)
+        before = p.read_bytes()
+        real_fdopen = os.fdopen
+
+        def _fail(*_args: object) -> None:
+            raise OSError("disk full")
+
+        def _fdopen(*args: Any, **kwargs: Any) -> Any:
+            f = real_fdopen(*args, **kwargs)
+            f.write("{")
+            f.write = _fail  # fails part way through
+            return f
+
+        if failing == "write":
+            monkeypatch.setattr(auth_module.os, "fdopen", _fdopen)
+        else:
+            monkeypatch.setattr(auth_module.os, "replace", _fail)
+
+        with pytest.raises(OSError, match="disk full"):
+            save_credentials(self._cred("https://other.example.com"), p)
+        assert p.read_bytes() == before
+        assert [q.name for q in tmp_path.iterdir()] == ["creds.json"]
 
 
 # ============================================================================
@@ -799,6 +926,94 @@ class TestCache:
         monkeypatch.setattr(cache.os, "replace", _fail)
         cache.put_blob(tmp_path, b"bits")
         assert list((tmp_path / "blobs" / "sha256").iterdir()) == []
+
+    @pytest.mark.parametrize("known", [True, False])
+    def test_blob_file_roundtrip(self, tmp_path: Path, known: bool) -> None:
+        data = b"bits" * 600_000  # more than one chunk
+        sha = hashlib.sha256(data).hexdigest()
+        src, dest = tmp_path / "src", tmp_path / "out" / "dest"
+        src.write_bytes(data)
+        dest.parent.mkdir()
+        dest.write_bytes(b"old")
+
+        cache.put_blob_from_file(tmp_path, src, sha if known else None)
+        cache.put_blob_from_file(tmp_path, src, sha if known else None)  # already there
+
+        assert cache.get_blob(tmp_path, sha) == data
+        assert cache.copy_blob_to(tmp_path, sha, dest) == len(data)
+        assert dest.read_bytes() == data
+        assert list(dest.parent.iterdir()) == [dest]
+        assert [p.name for p in (tmp_path / "blobs" / "sha256").iterdir()] == [sha]
+
+    def test_blob_from_file_is_named_by_its_content(self, tmp_path: Path) -> None:
+        """A wrong sha256 from the caller cannot store other bytes under it."""
+        src = tmp_path / "src"
+        src.write_bytes(b"bits")
+        cache.put_blob_from_file(tmp_path, src, "0" * 64)
+        blobs = tmp_path / "blobs" / "sha256"
+        assert [p.name for p in blobs.iterdir()] == [hashlib.sha256(b"bits").hexdigest()]
+
+    def test_copy_of_a_missing_blob_is_a_miss(self, tmp_path: Path) -> None:
+        assert cache.copy_blob_to(tmp_path, "0" * 64, tmp_path / "dest") is None
+        assert not (tmp_path / "dest").exists()
+        with pytest.raises(ValueError):
+            cache.copy_blob_to(tmp_path, "../../etc/passwd", tmp_path / "dest")
+
+    def test_copy_of_a_damaged_blob_is_a_miss_and_removes_it(
+        self, tmp_path: Path, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        sha = hashlib.sha256(b"bits").hexdigest()
+        cache.put_blob(tmp_path / "cache", b"bits")
+        blob = tmp_path / "cache" / "blobs" / "sha256" / sha
+        blob.write_bytes(b"other")
+        dest = tmp_path / "out" / "dest"
+        dest.parent.mkdir()
+        dest.write_bytes(b"old")
+
+        assert cache.copy_blob_to(tmp_path / "cache", sha, dest) is None
+        assert not blob.exists()
+        assert dest.read_bytes() == b"old"
+        assert list(dest.parent.iterdir()) == [dest]
+        assert "removing damaged cache blob" in caplog.text
+
+    @pytest.mark.parametrize("failing", ["open", "read"])
+    def test_copy_of_an_unreadable_blob_is_a_miss(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, failing: str
+    ) -> None:
+        import io
+
+        class _BadDisk(io.BytesIO):
+            def read(self, *_a: object) -> bytes:
+                raise OSError("I/O error")
+
+        def _open(*_a: object) -> _BadDisk:
+            if failing == "open":
+                raise PermissionError("denied")
+            return _BadDisk()
+
+        monkeypatch.setattr(cache, "open", _open, raising=False)
+        assert cache.copy_blob_to(tmp_path, "0" * 64, tmp_path / "dest") is None
+        assert "ignoring unreadable cache blob" in caplog.text
+        assert list(tmp_path.iterdir()) == []
+
+    def test_copy_that_cannot_write_the_destination_raises(self, tmp_path: Path) -> None:
+        """Not a miss: downloading the artifact instead would fail the same way."""
+        cache.put_blob(tmp_path, b"bits")
+        with pytest.raises(FileNotFoundError):
+            cache.copy_blob_to(tmp_path, hashlib.sha256(b"bits").hexdigest(), tmp_path / "missing" / "dest")
+
+    def test_blob_from_file_failure_is_not_raised(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    ) -> None:
+        def _fail(*_a: object) -> None:
+            raise OSError("disk full")
+
+        src = tmp_path / "src"
+        src.write_bytes(b"bits")
+        monkeypatch.setattr(cache.os, "replace", _fail)
+        cache.put_blob_from_file(tmp_path, src)
+        assert list((tmp_path / "blobs" / "sha256").iterdir()) == []
+        assert "disk full" in caplog.text
 
 
 # ============================================================================
@@ -1801,11 +2016,18 @@ def _replace_waiting_for(monkeypatch: pytest.MonkeyPatch, target: Path, parties:
     import threading
 
     barrier = threading.Barrier(parties)
+    # Serialize the final replace after the barrier: on Windows, simultaneous MoveFileExW
+    # calls onto the same target raise PermissionError (Access is denied) even when each
+    # thread wrote a distinct temp file.
+    replace_lock = threading.Lock()
     real_replace = os.replace
 
     def _replace(src, dst) -> None:
         if Path(dst) == target:
             barrier.wait(timeout=5)
+            with replace_lock:
+                real_replace(src, dst)
+            return
         real_replace(src, dst)
 
     monkeypatch.setattr(os, "replace", _replace)

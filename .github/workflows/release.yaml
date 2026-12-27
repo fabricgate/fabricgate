@@ -35,6 +35,8 @@ jobs:
     name: Build public package
     runs-on: ubuntu-latest
     needs: [ci]
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -63,6 +65,14 @@ jobs:
           sed -i "s/^__version__ = \".*\"$/__version__ = \"${DEV}\"/" src/fabricgate/_version.py
           grep -q "\"${DEV}\"" src/fabricgate/_version.py
           echo "dry-run version: ${DEV}"
+
+      - name: Export the version being built
+        # After the step above, pyproject.toml has the dev version on a dry-run and the tag's version on a push.
+        id: version
+        run: |
+          set -euo pipefail
+          VERSION=$(python3 -c "import tomllib; print(tomllib.load(open('pyproject.toml','rb'))['project']['version'])")
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
 
       - name: Build
         run: uv build
@@ -135,11 +145,49 @@ jobs:
           # releases (tag push) must still fail loudly on a duplicate.
           skip-existing: ${{ github.event_name == 'workflow_dispatch' }}
 
+  smoke-pypi:
+    name: Smoke-install from ${{ github.event_name == 'workflow_dispatch' && 'TestPyPI' || 'PyPI' }}
+    runs-on: ubuntu-latest
+    needs: [build, publish]
+    timeout-minutes: 15
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+      # Not every dependency is on TestPyPI, so a dry-run also looks on PyPI.
+      INDEX_ARGS: ${{ github.event_name == 'workflow_dispatch' && '--index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/' || '--index-url https://pypi.org/simple/' }}
+    steps:
+      - name: Install the published version
+        # The index can take a while to list a new version.
+        run: |
+          set -euo pipefail
+          python3 -m venv "$RUNNER_TEMP/smoke"
+          read -ra index_args <<<"$INDEX_ARGS"
+          for attempt in 1 2 3 4 5 6; do
+            if "$RUNNER_TEMP/smoke/bin/pip" install --no-cache-dir "${index_args[@]}" "fabricgate==${VERSION}"; then
+              exit 0
+            fi
+            echo "attempt ${attempt} of 6 failed"
+            if [ "$attempt" -lt 6 ]; then sleep 15; fi
+          done
+          echo "::error::could not install fabricgate==${VERSION}"
+          exit 1
+
+      - name: Check the installed commands
+        run: |
+          set -euo pipefail
+          actual=$("$RUNNER_TEMP/smoke/bin/fabricgate" --version)
+          echo "$actual"
+          if [ "${actual##* }" != "$VERSION" ]; then
+            echo "::error::fabricgate --version reports '$actual', expected $VERSION"
+            exit 1
+          fi
+          "$RUNNER_TEMP/smoke/bin/fgate" --help > /dev/null
+
   release:
     name: GitHub Release
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
-    needs: [publish]
+    # Only after the package was installed from PyPI and ran.
+    needs: [publish, smoke-pypi]
     permissions:
       contents: write
     steps:

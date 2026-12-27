@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -955,7 +956,7 @@ class TestBuildOutputIsPushable:
     def test_dry_run_does_not_copy_the_hwh(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         result = _invoke_build(tmp_path, monkeypatch, _ZCU104_INFO, ["--dry-run"], _BUILD_INPUT)
         assert result.exit_code == 0, result.output
-        assert "(dry-run) my-design/zcu104/pynq/design.hwh" in result.output
+        assert f"(dry-run) {Path('my-design/zcu104/pynq/design.hwh')}" in result.output
         assert not (tmp_path / "my-design").exists()
 
     def test_hwh_already_in_place_is_kept(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -980,8 +981,8 @@ class TestBuildOutputIsPushable:
         (out / "fabricgate-index.yaml").unlink()
         result = CliRunner().invoke(build_cmd, [str(tmp_path / "vivado"), "--output", str(out)], input=_BUILD_INPUT)
         assert result.exit_code == 0, result.output
-        assert "Found: vivado/design.hwh\n" in result.output
-        assert "out/zcu104" not in result.output.split("Parsing HWH")[0]
+        assert f"Found: {Path('vivado/design.hwh')}\n" in result.output
+        assert str(Path("out/zcu104")) not in result.output.split("Parsing HWH")[0]
 
     def test_existing_index_is_not_overwritten_without_a_tty(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -1413,7 +1414,7 @@ class TestBuildNpq:
         npq = _write_npq(tmp_path / "gowin")
         result = _invoke_npq_build(tmp_path, monkeypatch, npq, "--dry-run")
         assert result.exit_code == 0, result.output
-        assert "(dry-run) base/tangnano9k/nanopynq/base.npq" in result.output
+        assert f"(dry-run) {Path('base/tangnano9k/nanopynq/base.npq')}" in result.output
         assert not (tmp_path / "base").exists()
 
     @pytest.mark.parametrize(
@@ -1693,7 +1694,8 @@ class TestBuildAppend:
         assert [entry["platform"] for entry in data["platforms"]] == ["tangnano9k/nanopynq", "tangnano20k/nanopynq"]
         assert not (tmp_path / "out" / "fabricgate-index.yaml").exists()
 
-    @pytest.mark.skipif(os.geteuid() == 0, reason="root can look into any folder")
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX file modes")
+    @pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root can look into any folder")
     def test_append_unreadable_output_exits_4(self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
         npq = _write_npq(tmp_path / "g9")
         out = tmp_path / "out"

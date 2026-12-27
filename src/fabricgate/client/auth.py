@@ -14,9 +14,11 @@ import tempfile
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlparse
 
 from pydantic import ValidationError
 
+from fabricgate.client.registry_client import _is_loopback
 from fabricgate.models.cli import Credentials
 
 _log = logging.getLogger(__name__)
@@ -59,8 +61,11 @@ def _keyring_has(registry: str) -> bool:
 
     A keychain that cannot be read (locked, access denied) raises ``OSError``: it may hold one.
     """
-    import keyring
-    from keyring.errors import NoKeyringError
+    try:
+        import keyring
+        from keyring.errors import NoKeyringError
+    except ImportError:
+        return False
 
     try:
         return keyring.get_password(_KEYRING_SERVICE, registry) is not None
@@ -150,6 +155,26 @@ def _keys(registry: str) -> tuple[str, str]:
     return key, f"{key}/"
 
 
+def _warn_if_plain_http(registry: str) -> None:
+    """Warn that ``FABRICGATE_TOKEN`` is loaded for a plain-http *registry* that is not the local machine.
+
+    Only a hint at the cause: RegistryClient refuses to send the token there. Names the host alone, because the
+    rest of the URL can carry a password.
+    """
+    try:
+        url = urlparse(registry)
+        host = url.hostname or ""
+    except ValueError:
+        return  # not a URL, which RegistryClient reports
+    if url.scheme == "http" and not _is_loopback(host):
+        _log.warning(
+            "%s is being loaded for a non-localhost http:// registry URL (host %r); "
+            "plain http would expose the token. Use an https:// registry URL.",
+            TOKEN_ENV,
+            host,
+        )
+
+
 # ---- Public API ----
 
 
@@ -160,9 +185,11 @@ def load_credentials(registry: str, path: Path | None = None, *, include_env: bo
     the stored credentials. Its scopes and expiry are known only to the
     registry, so ``scopes`` is empty and ``expires_at`` is a placeholder.
     With ``include_env=False`` only the credentials stored for *registry* are
-    read: the variable is not tied to a registry.
+    read: the variable is not tied to a registry. A warning is logged when the
+    variable is used for a plain-http registry that is not the local machine.
     """
     if include_env and (token := os.getenv(TOKEN_ENV)):
+        _warn_if_plain_http(registry)
         return Credentials(
             registry=registry,
             token=token,
